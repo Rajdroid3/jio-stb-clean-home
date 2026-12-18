@@ -5,17 +5,21 @@ on:
     paths:
       - 'scripts/**'
       - 'packages.txt'
+      - 'apps.txt'
       - 'AGENTS.md'
       - 'README.md'
       - 'llms.txt'
+      - 'vendor/STB-Comprehensive-Guide/Custom Launcher/**'
       - '.github/workflows/unix.yml'
   pull_request:
     paths:
       - 'scripts/**'
       - 'packages.txt'
+      - 'apps.txt'
       - 'AGENTS.md'
       - 'README.md'
       - 'llms.txt'
+      - 'vendor/STB-Comprehensive-Guide/Custom Launcher/**'
       - '.github/workflows/unix.yml'
   workflow_dispatch:
 
@@ -108,6 +112,9 @@ jobs:
 
       - name: Persistent ADB settings
         run: /bin/bash scripts/tests/persistent-adb-test.sh
+
+      - name: Manifest, backup, rollback and optional apps
+        run: /bin/bash scripts/tests/manifest-test.sh
 
       - name: Queued-task marker
         run: |

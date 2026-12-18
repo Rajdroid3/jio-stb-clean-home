@@ -3,3 +3,6 @@
 *.pid
 __pycache__/
 .DS_Store
+vendor/apps/*.apk
+vendor/apps/*.apks
+vendor/apps/*.xapk

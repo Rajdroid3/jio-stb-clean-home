@@ -23,13 +23,16 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('setup', 'start', 'stop', 'unlock', 'clean', 'restore', 'connect', 'cleanup', 'doctor', 'next', 'help')]
+    [ValidateSet('setup', 'start', 'stop', 'unlock', 'clean', 'verify', 'restore', 'connect', 'cleanup', 'doctor', 'next', 'help')]
     [string]$Action = 'help',
 
     [string]$InterfaceAlias = '',
     [string]$Target = '',
     [string]$DeviceId = '',
-    [switch]$Strict,
+    [string]$AppsDir = '',
+    [string]$Unit = '',
+    [switch]$NoReboot,
+    [switch]$ForceBackup,
     [switch]$NoInstall,
     [switch]$PauseOnExit,
     [switch]$QueueOnly,
@@ -52,8 +55,11 @@ $ComposeFile = Join-Path $TlsDir 'docker-compose.yml'
 $LauncherDir = Join-Path $VendorDir 'STB-Comprehensive-Guide'
 $LauncherDir = Join-Path $LauncherDir 'Custom Launcher'
 $LauncherApk = Join-Path $LauncherDir 'app-release.apk'
+$LauncherConfig = Join-Path $LauncherDir 'config.json'
 $StateDir = Join-Path $RepoRoot '.state'
+$BackupRoot = Join-Path $StateDir 'backups'
 $PackagesFile = Join-Path $RepoRoot 'packages.txt'
+$AppsFile = Join-Path $RepoRoot 'apps.txt'
 $NetworkStateFile = Join-Path $StateDir 'windows-network.json'
 $HelperPidFile = Join-Path $StateDir 'windows-helper.pid'
 $AcsScript = Join-Path $RepoRoot 'scripts\acs.py'
@@ -102,8 +108,14 @@ Jio STB Clean Home - Windows
   .\windows\stb.ps1 start     Start GenieACS + the DHCP/DNS/TLS helper.
   .\windows\stb.ps1 unlock    Queue the ADB task and wait for the box. On
                               connect, make Developer Options + ADB persist.
-  .\windows\stb.ps1 clean     Install CleanYourTV and disable ads/telemetry/OTA.
-  .\windows\stb.ps1 restore   Put the stock launcher and packages back.
+  .\windows\stb.ps1 clean     Back up the box, install CleanYourTV v3.6.0,
+                              uninstall the Jio/OTT packages, set stock
+                              Settings, AdGuard DNS and sleep-off flags,
+                              install optional apps, reboot and verify.
+  .\windows\stb.ps1 verify    Re-check Home, Wi-Fi SSID, clock/date, Settings,
+                              Tile Menu, AdGuard DNS and save screenshots.
+  .\windows\stb.ps1 restore   Run the per-unit rollback.ps1 (or put the stock
+                              launcher and packages back if no backup exists).
   .\windows\stb.ps1 connect   Connect ADB to the box over the LAN.
   .\windows\stb.ps1 stop      Stop the helper and containers (keep the network).
   .\windows\stb.ps1 cleanup   Stop everything and restore the laptop's network.
@@ -114,9 +126,14 @@ Jio STB Clean Home - Windows
 
 Options:
   -InterfaceAlias "Ethernet"   Pick the adapter if auto-detect is wrong.
-  -Target 192.168.10.2:5555    ADB address for clean/restore/connect.
+  -Target 192.168.10.2:5555    ADB address for clean/verify/restore/connect.
   -DeviceId <genieacs-id>      Skip the "wait for the box" step.
-  -Strict                      Also disable Jio Store and the promo apps.
+  -AppsDir <folder>            Folder with the optional APKs from apps.txt
+                               (default: vendor\apps, or $env:APPS_DIR).
+  -Unit <name>                 Backup folder name under .state\backups\ (default:
+                               model + build; no serial is stored).
+  -NoReboot                    Do not reboot after clean (run verify later).
+  -ForceBackup                 Refresh the per-unit backup before cleaning.
   -NoInstall                   Do not install anything with winget.
   -Wait 360                    Seconds to wait for ADB after the cold boot.
 
@@ -856,11 +873,11 @@ function Show-Next {
     elseif ($clean -ne 'yes') {
         $nextAction = 'clean'
         $nextCommand = "& $SelfPath clean"
-        $nextInstruction = 'Install the clean home and disable ads, telemetry and OTA.'
+        $nextInstruction = 'Back up the box, install CleanYourTV v3.6.0, uninstall Jio/OTT packages, set stock Settings, AdGuard DNS and sleep-off, install optional apps, reboot and verify.'
     }
     else {
         $nextAction = 'done'
-        $nextInstruction = 'The box is already cleaned. Nothing else to do.'
+        $nextInstruction = 'The box is cleaned. Run verify if needed, then cleanup and move the cable back to the router.'
     }
 
     Write-Host 'PLATFORM=windows'
@@ -880,6 +897,587 @@ function Show-Next {
     Write-Host "NEXT_ACTION=$nextAction"
     Write-Host "NEXT_COMMAND=$nextCommand"
     Write-Host "NEXT_INSTRUCTION=$nextInstruction"
+}
+
+# ---------------------------------------------------------------------------
+# Per-unit backup, rollback, optional apps and verification
+# ---------------------------------------------------------------------------
+
+function Get-BoxPackagesByRole([string]$Group, [string]$Role) {
+    if (-not (Test-Path $PackagesFile)) { return @() }
+    foreach ($line in Get-Content -Path $PackagesFile) {
+        $fields = $line.Trim() -split '\s+'
+        if ($fields.Count -ge 3 -and $fields[0] -eq $Group -and $fields[2] -eq $Role) {
+            $fields[1]
+        }
+    }
+}
+
+function Invoke-BoxShell {
+    param([string]$Address, [string]$Command)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = @(& $script:Adb -s $Address shell $Command 2>$null)
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    return @($lines | ForEach-Object { ([string]$_).TrimEnd("`r") })
+}
+
+function Get-BoxSetting([string]$Address, [string]$Namespace, [string]$Key) {
+    $out = Invoke-BoxShell $Address "settings get $Namespace $Key"
+    $value = (@($out) | Select-Object -Last 1)
+    if ($null -eq $value) { return 'null' }
+    return ([string]$value).Trim()
+}
+
+function Set-BoxSetting([string]$Address, [string]$Namespace, [string]$Key, [string]$Value) {
+    Invoke-BoxShell $Address "settings put $Namespace $Key $Value" | Out-Null
+}
+
+function Get-BoxUnitKey([string]$Address) {
+    $model = ((Invoke-BoxShell $Address 'getprop ro.product.model') -join '').Trim()
+    $build = ((Invoke-BoxShell $Address 'getprop ro.build.display.id') -join '').Trim()
+    $raw = if ($Unit) { $Unit } else { "$model-$build" }
+    $key = ($raw -replace '[^A-Za-z0-9._-]', '_').Trim('_')
+    if (-not $key) { $key = 'unit' }
+    return [pscustomobject]@{ Key = $key; Model = $model; Build = $build }
+}
+
+function Get-BoxBackupDir([string]$Address) {
+    $unit = Get-BoxUnitKey $Address
+    return [pscustomobject]@{
+        Key  = $unit.Key
+        Model = $unit.Model
+        Build = $unit.Build
+        Path = (Join-Path $BackupRoot $unit.Key)
+    }
+}
+
+function Get-LatestBackupDir {
+    if (-not (Test-Path $BackupRoot)) { return $null }
+    $dirs = @(Get-ChildItem -Path $BackupRoot -Directory -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending)
+    if ($dirs.Count -eq 0) { return $null }
+    return $dirs[0].FullName
+}
+
+function Pull-RemoteFile([string]$Address, [string]$Remote, [string]$Local) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (Test-Path $Local) { Remove-Item -LiteralPath $Local -Force -ErrorAction SilentlyContinue }
+        & $script:Adb -s $Address pull $Remote $Local 2>$null | Out-Null
+        $ok = ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Local) -and ((Get-Item -LiteralPath $Local).Length -gt 0))
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    if (-not $ok -and (Test-Path -LiteralPath $Local)) {
+        Remove-Item -LiteralPath $Local -Force -ErrorAction SilentlyContinue
+    }
+    return $ok
+}
+
+function New-RollbackScript([string]$BackupDir, [string]$UnitName) {
+    $managed = @()
+    foreach ($group in @('core', 'ott', 'disable')) {
+        $managed += @(Get-BoxPackages $group)
+    }
+    $managed = @($managed | Where-Object { $_ } | Sort-Object -Unique)
+    $managedLiteral = ($managed | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+    $stockLauncher = @(Get-BoxPackagesByRole 'core' 'stock_launcher') | Select-Object -First 1
+    if (-not $stockLauncher) { $stockLauncher = '' }
+    $stockSettings = @(Get-BoxPackagesByRole 'disable' 'stock_settings') | Select-Object -First 1
+    if (-not $stockSettings) { $stockSettings = '' }
+
+    $templatePath = Join-Path $RepoRoot 'scripts\rollback.ps1.template'
+    if (-not (Test-Path -LiteralPath $templatePath)) {
+        Stop-WithError "Rollback template missing at: $templatePath"
+    }
+    $template = Get-Content -LiteralPath $templatePath -Raw
+    $content = $template.Replace('__MANAGED_PS__', $managedLiteral).
+        Replace('__STOCK_LAUNCHER__', $stockLauncher).
+        Replace('__STOCK_SETTINGS__', $stockSettings).
+        Replace('__UNIT__', $UnitName)
+    Set-Content -Path (Join-Path $BackupDir 'rollback.ps1') -Value $content -Encoding ASCII
+}
+function Backup-BoxState([string]$Address) {
+    $info = Get-BoxBackupDir $Address
+    $dir = $info.Path
+    $rollback = Join-Path $dir 'rollback.ps1'
+
+    if ((Test-Path -LiteralPath $rollback) -and -not $ForceBackup) {
+        Write-Ok "Using existing backup: .state\backups\$($info.Key)"
+        return $dir
+    }
+    if (Test-Path -LiteralPath $dir) {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($sub in @('', 'launcher', 'tvhome', 'screenshots')) {
+        $path = if ($sub) { Join-Path $dir $sub } else { $dir }
+        New-Item -ItemType Directory -Force -Path $path | Out-Null
+    }
+
+    [pscustomobject]@{
+        unit        = $info.Key
+        model       = $info.Model
+        build       = $info.Build
+        created_utc = (Get-Date).ToUniversalTime().ToString('o')
+    } | ConvertTo-Json | Set-Content -Path (Join-Path $dir 'meta.json') -Encoding UTF8
+
+    $homeComponent = ''
+    $stockLauncherPkg = @(Get-BoxPackagesByRole 'core' 'stock_launcher') | Select-Object -First 1
+    if ($stockLauncherPkg) {
+        $homeComponent = ((Invoke-BoxShell $Address "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME $stockLauncherPkg") -join "`n").Trim()
+    }
+    if ($homeComponent -notmatch '/') {
+        $homeComponent = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME') -join "`n").Trim()
+    }
+    if ($homeComponent -match '/' -and $homeComponent -notmatch '^com\.gathin\.tvhome/') {
+        Set-Content -Path (Join-Path $dir 'stock_home_component.txt') -Value $homeComponent -Encoding ASCII
+    }
+
+    # Existing launcher APK(s): the stock launcher and any installed CleanYourTV.
+    $launcherPackages = @(Get-BoxPackagesByRole 'core' 'stock_launcher')
+    $launcherPackages += 'com.gathin.tvhome'
+    $launcherManifest = Join-Path $dir 'launcher_manifest.txt'
+    $launcherCount = 0
+    foreach ($package in $launcherPackages) {
+        $paths = @(Invoke-BoxShell $Address "pm path $package" |
+            Where-Object { $_ -match '^package:' } |
+            ForEach-Object { $_.Substring(8).Trim() })
+        $index = 0
+        foreach ($remote in $paths) {
+            $base = ($remote -replace '^.*/', '')
+            $safe = ("$package-$index-$base" -replace '[^A-Za-z0-9._-]', '_')
+            $local = Join-Path (Join-Path $dir 'launcher') $safe
+            if (Pull-RemoteFile $Address $remote $local) {
+                Add-Content -Path $launcherManifest -Value "$package|launcher/$safe" -Encoding ASCII
+                $launcherCount++
+            }
+            $index++
+        }
+    }
+
+    $disabled = @(Invoke-BoxShell $Address 'pm list packages -d' |
+        Where-Object { $_ -match '^package:' } |
+        ForEach-Object { $_.Substring(8).Trim() } |
+        Where-Object { $_ } |
+        Sort-Object -Unique)
+    Set-Content -Path (Join-Path $dir 'disabled_packages.txt') -Value ($disabled -join "`n") -Encoding ASCII
+
+    $packagesBefore = @(Invoke-BoxShell $Address 'pm list packages' |
+        Where-Object { $_ -match '^package:' } |
+        ForEach-Object { $_.Substring(8).Trim() } |
+        Where-Object { $_ } |
+        Sort-Object -Unique)
+    Set-Content -Path (Join-Path $dir 'packages_before.txt') -Value ($packagesBefore -join "`n") -Encoding ASCII
+
+    # Existing CleanYourTV config.json and wallpapers (through ThemeProvider, with file fallback).
+    if ($packagesBefore -contains 'com.gathin.tvhome') {
+        $tvDir = Join-Path $dir 'tvhome'
+        $tmp = '/data/local/tmp/jio-tvhome-backup'
+        $cfgLocal = Join-Path $tvDir 'config.json'
+        Invoke-BoxShell $Address "content read --uri content://com.gathin.tvhome.theme/config.json > $tmp-config.json 2>/dev/null" | Out-Null
+        $gotConfig = Pull-RemoteFile $Address "$tmp-config.json" $cfgLocal
+        if (-not $gotConfig) {
+            $gotConfig = Pull-RemoteFile $Address '/sdcard/Android/data/com.gathin.tvhome/files/config.json' $cfgLocal
+        }
+        if ($gotConfig) {
+            try { Get-Content -LiteralPath $cfgLocal -Raw | ConvertFrom-Json | Out-Null }
+            catch { Remove-Item -LiteralPath $cfgLocal -Force -ErrorAction SilentlyContinue }
+        }
+
+        $wpLocal = Join-Path $tvDir 'wallpaper.jpg'
+        Invoke-BoxShell $Address "content read --uri content://com.gathin.tvhome.theme/wallpaper.jpg > $tmp-wallpaper.jpg 2>/dev/null" | Out-Null
+        if (-not (Pull-RemoteFile $Address "$tmp-wallpaper.jpg" $wpLocal)) {
+            [void](Pull-RemoteFile $Address '/sdcard/Android/data/com.gathin.tvhome/files/wallpaper.jpg' $wpLocal)
+        }
+
+        $wallpaperNames = @(Invoke-BoxShell $Address "ls -1 /sdcard/Android/data/com.gathin.tvhome/files/wallpapers 2>/dev/null" |
+            Where-Object { $_ -match '\.(jpg|jpeg|png|webp)$' -or $_ -eq 'captions.txt' })
+        if ($wallpaperNames.Count -gt 0) {
+            $wallpaperDir = Join-Path $tvDir 'wallpapers'
+            New-Item -ItemType Directory -Force -Path $wallpaperDir | Out-Null
+            foreach ($name in $wallpaperNames) {
+                $local = Join-Path $wallpaperDir $name
+                Invoke-BoxShell $Address "content read --uri content://com.gathin.tvhome.theme/wallpapers/$name > $tmp-$name 2>/dev/null" | Out-Null
+                if (-not (Pull-RemoteFile $Address "$tmp-$name" $local)) {
+                    [void](Pull-RemoteFile $Address "/sdcard/Android/data/com.gathin.tvhome/files/wallpapers/$name" $local)
+                }
+            }
+        }
+        Invoke-BoxShell $Address "rm -f $tmp-* 2>/dev/null" | Out-Null
+    }
+
+    $settingKeys = @(
+        @('global', 'ota_disable_automatic_update'),
+        @('global', 'adb_enabled'),
+        @('global', 'development_settings_enabled'),
+        @('global', 'private_dns_mode'),
+        @('global', 'private_dns_specifier'),
+        @('global', 'stay_on_while_plugged_in'),
+        @('global', 'auto_time'),
+        @('global', 'auto_time_zone'),
+        @('secure', 'enabled_accessibility_services'),
+        @('secure', 'accessibility_enabled'),
+        @('secure', 'enabled_notification_listeners'),
+        @('secure', 'screensaver_components'),
+        @('secure', 'screensaver_enabled'),
+        @('secure', 'screensaver_activate_on_sleep'),
+        @('secure', 'sleep_timeout'),
+        @('secure', 'user_setup_complete'),
+        @('secure', 'tv_user_setup_complete'),
+        @('system', 'screen_off_timeout')
+    )
+    $settingLines = foreach ($item in $settingKeys) {
+        $value = Get-BoxSetting $Address $item[0] $item[1]
+        "$($item[0])|$($item[1])|$value"
+    }
+    Set-Content -Path (Join-Path $dir 'settings_before.txt') -Value ($settingLines -join "`n") -Encoding UTF8
+
+    Set-Content -Path (Join-Path $dir 'added_packages.txt') -Value '' -Encoding ASCII
+    New-RollbackScript -BackupDir $dir -UnitName $info.Key
+
+    Write-Ok "Backed up launcher APKs ($launcherCount), disabled packages ($($disabled.Count)) and settings to .state\backups\$($info.Key)"
+    return $dir
+}
+
+function Get-OptionalApps {
+    if (-not (Test-Path $AppsFile)) { return @() }
+    $apps = @()
+    foreach ($raw in Get-Content -Path $AppsFile) {
+        $line = ($raw -split '#', 2)[0].Trim()
+        if (-not $line) { continue }
+        $fields = @($line -split '\|' | ForEach-Object { $_.Trim() })
+        if ($fields.Count -lt 3 -or -not $fields[0] -or -not $fields[1]) { continue }
+        $grants = @()
+        if ($fields.Count -ge 4 -and $fields[3]) {
+            $grants = @($fields[3] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        $appOps = @()
+        if ($fields.Count -ge 5 -and $fields[4]) {
+            $appOps = @($fields[4] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+        $apps += [pscustomobject]@{
+            Apk      = $fields[0]
+            Package  = $fields[1]
+            Version  = $fields[2]
+            Grants   = $grants
+            AppOps   = $appOps
+        }
+    }
+    return $apps
+}
+
+function Install-OptionalApps([string]$Address, [string]$BackupDir) {
+    $apps = @(Get-OptionalApps)
+    if ($apps.Count -eq 0) { return }
+
+    $appsRoot = $AppsDir
+    if (-not $appsRoot) { $appsRoot = $env:APPS_DIR }
+    if (-not $appsRoot) { $appsRoot = Join-Path $RepoRoot 'vendor\apps' }
+    if (-not [System.IO.Path]::IsPathRooted($appsRoot)) {
+        $appsRoot = Join-Path $RepoRoot $appsRoot
+    }
+
+    $before = @()
+    $beforeFile = Join-Path $BackupDir 'packages_before.txt'
+    if (Test-Path $beforeFile) {
+        $before = @(Get-Content $beforeFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    $addedFile = Join-Path $BackupDir 'added_packages.txt'
+    if (-not (Test-Path $addedFile)) { Set-Content -Path $addedFile -Value '' -Encoding ASCII }
+
+    $installedCount = 0
+    $skippedCount = 0
+    foreach ($app in $apps) {
+        $apkPath = Join-Path $appsRoot $app.Apk
+        if (-not (Test-Path -LiteralPath $apkPath)) {
+            Write-Note "Optional app skipped (APK not found): $($app.Apk)"
+            $skippedCount++
+            continue
+        }
+
+        Write-Step "Installing optional app $($app.Apk)"
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $output = @(& $script:Adb -s $Address install -r $apkPath 2>&1)
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previous
+        }
+        $text = ($output | Out-String)
+        if ($code -ne 0 -or $text -notmatch 'Success') {
+            Write-Note "Could not install $($app.Apk): $(($output | Select-Object -Last 1) -join ' ')"
+            continue
+        }
+
+        $dump = (Invoke-BoxShell $Address "dumpsys package $($app.Package)") -join "`n"
+        if ($dump -match 'versionName=([^\s]+)') {
+            $actual = $matches[1].Trim()
+            if ($actual -ne $app.Version) {
+                Write-Note "$($app.Package) version is $actual (expected $($app.Version))"
+            }
+        }
+        foreach ($permission in $app.Grants) {
+            Invoke-BoxShell $Address "pm grant $($app.Package) $permission" | Out-Null
+        }
+        foreach ($opSpec in $app.AppOps) {
+            if ($opSpec -match '^([^=]+)=(.+)$') {
+                $op = $matches[1].Trim()
+                $mode = $matches[2].Trim()
+            }
+            else {
+                $op = $opSpec.Trim()
+                $mode = 'allow'
+            }
+            if ($op) {
+                Invoke-BoxShell $Address "appops set $($app.Package) $op $mode" | Out-Null
+            }
+        }
+        if ($app.AppOps.Count -gt 0) {
+            Invoke-BoxShell $Address 'appops write-settings' | Out-Null
+        }
+
+        if ($before -notcontains $app.Package) {
+            Add-Content -Path $addedFile -Value $app.Package -Encoding ASCII
+        }
+        Write-Ok "Installed $($app.Apk) ($($app.Package) $($app.Version))"
+        $installedCount++
+    }
+    if ($installedCount -gt 0) {
+        Write-Note 'Jio Installer may show a one-time ALLOW prompt on the TV when it installs an APK.'
+    }
+    if ($skippedCount -gt 0) {
+        Write-Note "$skippedCount optional APK(s) not present in $appsRoot (see apps.txt)."
+    }
+}
+
+function Restart-BoxAndWait([string]$Address, [int]$TimeoutSeconds = 240) {
+    Write-Step 'Rebooting the box once'
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Adb -s $Address reboot 2>$null | Out-Null
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    Start-Sleep -Seconds 6
+    for ($i = 0; $i -lt $TimeoutSeconds; $i += 3) {
+        $state = Get-AdbState $Address
+        if ($state -eq 'device') {
+            $boot = ((Invoke-BoxShell $Address 'getprop sys.boot_completed') -join '').Trim()
+            if ($boot -eq '1') {
+                Start-Sleep -Seconds 3
+                return $true
+            }
+        }
+        Start-Sleep -Seconds 3
+    }
+    return $false
+}
+
+function Save-BoxScreenshot([string]$Address, [string]$LocalPath) {
+    $remote = '/sdcard/jio-stb-verify.png'
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Adb -s $Address shell "screencap -p $remote" 2>$null | Out-Null
+        if (Test-Path -LiteralPath $LocalPath) { Remove-Item -LiteralPath $LocalPath -Force -ErrorAction SilentlyContinue }
+        & $script:Adb -s $Address pull $remote $LocalPath 2>$null | Out-Null
+        & $script:Adb -s $Address shell "rm -f $remote" 2>$null | Out-Null
+        return (Test-Path -LiteralPath $LocalPath -and ((Get-Item -LiteralPath $LocalPath).Length -gt 0))
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+function Invoke-BoxVerification([string]$Address) {
+    $info = Get-BoxBackupDir $Address
+    $dir = $info.Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $shotDir = Join-Path $dir 'screenshots'
+    New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
+
+    $pass = 0; $warn = 0; $fail = 0
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add("Jio STB verification - $(Get-Date).ToUniversalTime().ToString('o')")
+    $report.Add("model=$($info.Model) build=$($info.Build) unit=$($info.Key)")
+
+    function Add-Result([string]$Name, [bool]$Ok, [string]$Detail, [switch]$WarnOnly) {
+        if ($Ok) { $script:verifyPass++; $status = 'PASS' }
+        elseif ($WarnOnly) { $script:verifyWarn++; $status = 'WARN' }
+        else { $script:verifyFail++; $status = 'FAIL' }
+        $line = "$status $Name=$Detail"
+        $report.Add($line)
+        if ($status -eq 'PASS') { Write-Host "  PASS  $Name" -ForegroundColor Green }
+        elseif ($status -eq 'WARN') { Write-Host "  WARN  $Name ($Detail)" -ForegroundColor Yellow }
+        else { Write-Host "  FAIL  $Name ($Detail)" -ForegroundColor Red }
+    }
+    $script:verifyPass = 0; $script:verifyWarn = 0; $script:verifyFail = 0
+
+    $boot = ((Invoke-BoxShell $Address 'getprop sys.boot_completed') -join '').Trim()
+    Add-Result 'BOOT_COMPLETED' ($boot -eq '1') $boot
+
+    $homeActivity = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME') | Select-Object -Last 1)
+    if ($null -eq $homeActivity) { $homeActivity = '' }
+    $homeActivity = ([string]$homeActivity).Trim()
+    Add-Result 'HOME' ($homeActivity -match '^com\.gathin\.tvhome/') $homeActivity
+
+    $a11y = Get-BoxSetting $Address 'secure' 'enabled_accessibility_services'
+    $a11yOn = Get-BoxSetting $Address 'secure' 'accessibility_enabled'
+    $hasHomeKey = ($a11y -match 'com\.gathin\.tvhome/\.HomeKeyService')
+    $hasInputKey = ($a11y -match 'com\.gathin\.tvhome/\.InputKeyService')
+    Add-Result 'HOME_KEY_SERVICE' $hasHomeKey $a11y
+    Add-Result 'INPUT_KEY_SERVICE' $hasInputKey $a11y
+    Add-Result 'ACCESSIBILITY_ENABLED' ($a11yOn -eq '1') $a11yOn
+
+    $listeners = Get-BoxSetting $Address 'secure' 'enabled_notification_listeners'
+    Add-Result 'GUARD_REVIVAL' ($listeners -match 'com\.gathin\.tvhome/\.GuardRevival') $listeners
+
+    $dumpA11y = (Invoke-BoxShell $Address 'dumpsys accessibility') -join "`n"
+    $crashedOk = $true
+    if ($dumpA11y -match 'Crashed services:\s*\[([^\]]*)\]') {
+        $crashedOk = ($matches[1].Trim() -eq '')
+    }
+    Add-Result 'CRASHED_SERVICES' $crashedOk $(if ($crashedOk) { '[]' } else { 'non-empty (see dumpsys accessibility)' })
+
+    $dump = (Invoke-BoxShell $Address 'dumpsys package com.gathin.tvhome') -join "`n"
+    $fineLoc = ($dump -match 'ACCESS_FINE_LOCATION: granted=true')
+    $writeSecure = ($dump -match 'WRITE_SECURE_SETTINGS: granted=true')
+    Add-Result 'LOCATION_PERMISSION' $fineLoc $(if ($fineLoc) { 'granted' } else { 'missing' })
+    Add-Result 'WRITE_SECURE_SETTINGS' $writeSecure $(if ($writeSecure) { 'granted' } else { 'missing' })
+
+    $autoStart = ((Invoke-BoxShell $Address 'appops get com.gathin.tvhome APP_AUTO_START') -join ' ')
+    if ($autoStart -notmatch 'allow') {
+        $autoStart = ((Invoke-BoxShell $Address 'appops get com.gathin.tvhome AUTO_START') -join ' ')
+    }
+    Add-Result 'AUTO_START' ($autoStart -match 'allow') $autoStart
+
+    $configRaw = (Invoke-BoxShell $Address 'content read --uri content://com.gathin.tvhome.theme/config.json') -join "`n"
+    $configOk = $false
+    $configDetail = 'unreadable'
+    try {
+        $cfg = $configRaw | ConvertFrom-Json
+        $appLib = ($cfg.app_library -eq $true)
+        $tileMenu = ($cfg.tile_menu -eq $true)
+        $configOk = ($appLib -and $tileMenu)
+        $configDetail = "app_library=$($appLib.ToString().ToLower()) tile_menu=$($tileMenu.ToString().ToLower())"
+    }
+    catch { }
+    Add-Result 'TVHOME_CONFIG' $configOk $configDetail
+
+    $stockSettings = @(Get-BoxPackagesByRole 'disable' 'stock_settings') | Select-Object -First 1
+    if ($stockSettings) {
+        $disabledList = (Invoke-BoxShell $Address 'pm list packages -d') -join "`n"
+        Add-Result 'STOCK_SETTINGS_DISABLED' ($disabledList -match ("package:" + [regex]::Escape($stockSettings))) $stockSettings
+    }
+    $settingsResolve = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.settings.SETTINGS') | Select-Object -Last 1)
+    $wifiResolve = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.settings.WIFI_SETTINGS') | Select-Object -Last 1)
+    if ($null -eq $settingsResolve) { $settingsResolve = '' }
+    if ($null -eq $wifiResolve) { $wifiResolve = '' }
+    $settingsResolve = ([string]$settingsResolve).Trim()
+    $wifiResolve = ([string]$wifiResolve).Trim()
+    Add-Result 'SETTINGS_PILL' ($settingsResolve -match '^com\.android\.tv\.settings/') $settingsResolve
+    Add-Result 'WIFI_PILL' ($wifiResolve -match '^com\.android\.tv\.settings/') $wifiResolve
+
+    $wifiDump = (Invoke-BoxShell $Address 'dumpsys wifi') -join "`n"
+    $ssidMatch = [regex]::Match($wifiDump, 'SSID:\s*"?([^",\r\n]+)')
+    $ssid = if ($ssidMatch.Success) { $ssidMatch.Groups[1].Value.Trim() } else { '' }
+    $wifiOk = ($ssid -ne '' -and $ssid -notmatch '<unknown ssid>' -and $ssid -notmatch '^<none>$')
+    Add-Result 'WIFI_SSID_VISIBLE' $wifiOk $(if ($wifiOk) { 'connected (SSID hidden)' } else { 'not found in dumpsys wifi' })
+
+    $dateText = ((Invoke-BoxShell $Address 'date') -join ' ').Trim()
+    Add-Result 'CLOCK_DATE' ($dateText -ne '') $dateText
+
+    $dnsMode = Get-BoxSetting $Address 'global' 'private_dns_mode'
+    $dnsSpec = Get-BoxSetting $Address 'global' 'private_dns_specifier'
+    Add-Result 'ADGUARD_DNS_MODE' ($dnsMode -eq 'hostname') $dnsMode
+    Add-Result 'ADGUARD_DNS_SPECIFIER' ($dnsSpec -eq 'dns.adguard-dns.com') $dnsSpec
+
+    $dnsPing = (Invoke-BoxShell $Address 'ping -c 1 -W 3 dns.adguard-dns.com') -join "`n"
+    Add-Result 'DNS_VALIDATION' ($dnsPing -match '1 received') $(if ($dnsPing -match '1 received') { 'resolved and reachable' } else { 'ping did not confirm' }) -WarnOnly
+    $adPing = (Invoke-BoxShell $Address 'ping -c 1 -W 3 doubleclick.net') -join "`n"
+    $adBlocked = ($adPing -match 'unknown host|No address associated|Name or service not known|Network is unreachable')
+    Add-Result 'AD_BLOCKING' $adBlocked $(if ($adBlocked) { 'test ad host blocked' } else { 'test ad host resolved' }) -WarnOnly
+
+    Add-Result 'SLEEP_SCREEN_OFF_TIMEOUT' ((Get-BoxSetting $Address 'system' 'screen_off_timeout') -eq '2147483647') (Get-BoxSetting $Address 'system' 'screen_off_timeout')
+    Add-Result 'SLEEP_STAY_ON' ((Get-BoxSetting $Address 'global' 'stay_on_while_plugged_in') -eq '7') (Get-BoxSetting $Address 'global' 'stay_on_while_plugged_in')
+    Add-Result 'SLEEP_TIMEOUT' ((Get-BoxSetting $Address 'secure' 'sleep_timeout') -eq '-1') (Get-BoxSetting $Address 'secure' 'sleep_timeout')
+    Add-Result 'SCREENSAVER_ON_SLEEP_OFF' ((Get-BoxSetting $Address 'secure' 'screensaver_activate_on_sleep') -eq '0') (Get-BoxSetting $Address 'secure' 'screensaver_activate_on_sleep')
+
+    Add-Result 'USER_SETUP_COMPLETE' ((Get-BoxSetting $Address 'secure' 'user_setup_complete') -eq '1') (Get-BoxSetting $Address 'secure' 'user_setup_complete')
+    Add-Result 'TV_USER_SETUP_COMPLETE' ((Get-BoxSetting $Address 'secure' 'tv_user_setup_complete') -eq '1') (Get-BoxSetting $Address 'secure' 'tv_user_setup_complete')
+    Add-Result 'OTA_FROZEN' ((Get-BoxSetting $Address 'global' 'ota_disable_automatic_update') -eq '1') (Get-BoxSetting $Address 'global' 'ota_disable_automatic_update')
+    Add-Result 'ADB_PERSISTENT' ((Get-BoxSetting $Address 'global' 'adb_enabled') -eq '1' -and (Get-BoxSetting $Address 'global' 'development_settings_enabled') -eq '1') 'adb_enabled/development_settings_enabled'
+
+    $before = @()
+    $beforeFile = Join-Path $dir 'packages_before.txt'
+    if (Test-Path $beforeFile) {
+        $before = @(Get-Content $beforeFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    $now = @(Invoke-BoxShell $Address 'pm list packages' |
+        Where-Object { $_ -match '^package:' } |
+        ForEach-Object { $_.Substring(8).Trim() })
+    $keep = @(Get-BoxPackages 'keep')
+    $keepMissing = @()
+    foreach ($pkg in $keep) {
+        if ($before -contains $pkg -and $now -notcontains $pkg) { $keepMissing += $pkg }
+    }
+    Add-Result 'KEEP_SERVICES' ($keepMissing.Count -eq 0) $(if ($keepMissing.Count -eq 0) { "$($keep.Count) preserved" } else { 'missing: ' + ($keepMissing -join ', ') })
+
+    $removed = @()
+    foreach ($group in @('core', 'ott')) {
+        foreach ($pkg in @(Get-BoxPackages $group)) {
+            if ($before -contains $pkg -and $now -contains $pkg) { $removed += $pkg }
+        }
+    }
+    Add-Result 'UNINSTALLED_PACKAGES' ($removed.Count -eq 0) $(if ($removed.Count -eq 0) { 'all targeted packages removed' } else { 'still present: ' + ($removed -join ', ') })
+
+    $appsRoot = $AppsDir
+    if (-not $appsRoot) { $appsRoot = $env:APPS_DIR }
+    if (-not $appsRoot) { $appsRoot = Join-Path $RepoRoot 'vendor\apps' }
+    if (-not [System.IO.Path]::IsPathRooted($appsRoot)) { $appsRoot = Join-Path $RepoRoot $appsRoot }
+    foreach ($app in @(Get-OptionalApps)) {
+        $apk = Join-Path $appsRoot $app.Apk
+        if (-not (Test-Path -LiteralPath $apk)) { continue }
+        $present = ((Invoke-BoxShell $Address "pm path $($app.Package)") -join "`n") -match 'package:'
+        Add-Result ("APP_" + ($app.Package -replace '[^A-Za-z0-9]', '_')) $present $(if ($present) { $app.Version } else { 'not installed' })
+    }
+
+    # Screenshots: home, tile menu attempt, settings.
+    Invoke-BoxShell $Address 'input keyevent KEYCODE_WAKEUP' | Out-Null
+    Invoke-BoxShell $Address 'wm dismiss-keyguard' | Out-Null
+    Invoke-BoxShell $Address 'am start -W -a android.intent.action.MAIN -c android.intent.category.HOME' | Out-Null
+    Start-Sleep -Seconds 2
+    $homeShot = Join-Path $shotDir 'after-reboot-home.png'
+    Add-Result 'SCREENSHOT_HOME' (Save-BoxScreenshot $Address $homeShot) 'screenshots/after-reboot-home.png'
+    Invoke-BoxShell $Address 'input keyevent --longpress KEYCODE_DPAD_CENTER' | Out-Null
+    Start-Sleep -Seconds 1
+    $tileShot = Join-Path $shotDir 'tile-menu.png'
+    Add-Result 'SCREENSHOT_TILE_MENU' (Save-BoxScreenshot $Address $tileShot) 'screenshots/tile-menu.png'
+    Invoke-BoxShell $Address 'input keyevent KEYCODE_BACK' | Out-Null
+    Start-Sleep -Milliseconds 700
+    Invoke-BoxShell $Address 'am start -W -a android.settings.SETTINGS' | Out-Null
+    Start-Sleep -Seconds 2
+    $settingsShot = Join-Path $shotDir 'settings.png'
+    Add-Result 'SCREENSHOT_SETTINGS' (Save-BoxScreenshot $Address $settingsShot) 'screenshots/settings.png'
+    Invoke-BoxShell $Address 'am start -W -a android.intent.action.MAIN -c android.intent.category.HOME' | Out-Null
+
+    $report.Add("SUMMARY pass=$($script:verifyPass) warn=$($script:verifyWarn) fail=$($script:verifyFail)")
+    $reportPath = Join-Path $dir 'verify.txt'
+    Set-Content -Path $reportPath -Value ($report -join "`n") -Encoding UTF8
+    Write-Host ''
+    Write-Ok "Verify: $($script:verifyPass) pass, $($script:verifyWarn) warn, $($script:verifyFail) fail (report: .state\backups\$($info.Key)\verify.txt)"
+    return [pscustomobject]@{ Pass = $script:verifyPass; Warn = $script:verifyWarn; Fail = $script:verifyFail; Report = $reportPath }
 }
 
 # ---------------------------------------------------------------------------
@@ -1044,61 +1642,165 @@ function Invoke-Clean {
     if (-not (Test-Path $LauncherApk)) {
         Stop-WithError "Launcher APK missing at: $LauncherApk"
     }
+    if (-not (Test-Path $LauncherConfig)) {
+        Stop-WithError "Launcher config missing at: $LauncherConfig"
+    }
 
-    Write-Step 'Installing CleanYourTV'
-    $installed = (& $script:Adb -s $address shell pm path com.gathin.tvhome 2>$null) -join "`n"
-    if ($installed -match 'package:') {
-        Write-Ok 'Already installed'
+    $backupDir = Backup-BoxState $address
+
+    Write-Step 'Installing CleanYourTV v3.6.0'
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $installOut = @(& $script:Adb -s $address install -r $LauncherApk 2>&1)
+        $installCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($installCode -ne 0 -or (($installOut | Out-String) -notmatch 'Success')) {
+        Stop-WithError 'CleanYourTV could not be installed.'
+    }
+    $dump = (Invoke-BoxShell $address 'dumpsys package com.gathin.tvhome') -join "`n"
+    if ($dump -match 'versionCode=(\d+)') {
+        $versionCode = [int]$matches[1]
+        if ($versionCode -ne 15) {
+            Stop-WithError "CleanYourTV versionCode is $versionCode, expected 15 (v3.6.0)."
+        }
     }
     else {
-        & $script:Adb -s $address install -r $LauncherApk | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            Stop-WithError 'CleanYourTV could not be installed.'
-        }
-        Write-Ok 'Installed'
+        Stop-WithError 'Could not read the installed CleanYourTV versionCode.'
     }
+    Write-Ok 'Installed CleanYourTV v3.6.0 (versionCode 15, HOME priority 1000)'
 
-    Write-Step 'Making it the home screen'
-    & $script:Adb -s $address shell 'pm enable com.gathin.tvhome' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'cmd package set-home-activity --user 0 com.gathin.tvhome/.MainActivity' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'settings put secure accessibility_enabled 1' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'settings put secure screensaver_components com.gathin.tvhome/.ClockDream' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'settings put secure screensaver_enabled 1' 2>$null | Out-Null
-
-    Write-Step 'Removing the stock Jio launcher for this user (reversible)'
-    & $script:Adb -s $address shell 'pm uninstall --user 0 com.iwedia.ui.rjio.launcher.reliance' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'am force-stop com.gathin.tvhome; input keyevent KEYCODE_HOME' 2>$null | Out-Null
-
-    $homeActivity = ((& $script:Adb -s $address shell 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME' 2>$null) -join "`n").Trim()
-    Write-Ok "Home is now: $homeActivity"
-
-    Write-Step 'Applying the ad/telemetry/OTA lockdown'
-
-    $core = @(Get-BoxPackages 'core')
-    $strictPackages = @(Get-BoxPackages 'strict')
-    if ($core.Count -eq 0) {
-        Stop-WithError "No core packages in $PackagesFile"
+    Write-Step 'Pushing CleanYourTV config.json (app_library + tile_menu)'
+    Invoke-BoxShell $address 'mkdir -p /data/local/tmp/jio-tvhome 2>/dev/null' | Out-Null
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Adb -s $address push $LauncherConfig /data/local/tmp/jio-tvhome/config.json 2>$null | Out-Null
+        $pushCode = $LASTEXITCODE
     }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($pushCode -ne 0) {
+        Stop-WithError 'Could not push CleanYourTV config.json to the box.'
+    }
+    Invoke-BoxShell $address 'content write --uri content://com.gathin.tvhome.theme/config.json < /data/local/tmp/jio-tvhome/config.json' | Out-Null
+    $revision = [string][int]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    Invoke-BoxShell $address "echo $revision | content write --uri content://com.gathin.tvhome.theme/theme_revision" | Out-Null
+    Invoke-BoxShell $address 'rm -rf /data/local/tmp/jio-tvhome' | Out-Null
+    $configRaw = (Invoke-BoxShell $address 'content read --uri content://com.gathin.tvhome.theme/config.json') -join "`n"
+    $configOk = $false
+    try {
+        $cfg = $configRaw | ConvertFrom-Json
+        $configOk = ($cfg.app_library -eq $true -and $cfg.tile_menu -eq $true)
+    }
+    catch { }
+    if (-not $configOk) {
+        Stop-WithError 'CleanYourTV config.json was not accepted by ThemeProvider.'
+    }
+    Write-Ok 'CleanYourTV config: app_library=true, tile_menu=true'
 
-    $packages = $core
-    if ($Strict) { $packages = $core + $strictPackages }
+    Write-Step 'Granting CleanYourTV permissions and GuardRevival'
+    foreach ($permission in @(
+            'android.permission.ACCESS_FINE_LOCATION',
+            'android.permission.ACCESS_COARSE_LOCATION',
+            'android.permission.WRITE_SECURE_SETTINGS')) {
+        Invoke-BoxShell $address "pm grant com.gathin.tvhome $permission" | Out-Null
+    }
+    foreach ($op in @('AUTO_START', 'APP_AUTO_START')) {
+        Invoke-BoxShell $address "appops set com.gathin.tvhome $op allow" | Out-Null
+    }
+    Invoke-BoxShell $address 'appops write-settings' | Out-Null
+    Invoke-BoxShell $address 'cmd notification allow_listener com.gathin.tvhome/.GuardRevival' | Out-Null
+    Invoke-BoxShell $address 'settings put secure user_setup_complete 1' | Out-Null
+    Invoke-BoxShell $address 'settings put secure tv_user_setup_complete 1' | Out-Null
+    Write-Ok 'Location, WRITE_SECURE_SETTINGS, AUTO_START and GuardRevival granted'
 
+    Write-Step 'Starting CleanYourTV before removing the stock launcher'
+    Invoke-BoxShell $address 'am start -W -n com.gathin.tvhome/.MainActivity' | Out-Null
+
+    Write-Step 'Uninstalling Jio bloat, OTA/telemetry, command-push and OTT apps for user 0'
+    $uninstallPackages = @(Get-BoxPackages 'core') + @(Get-BoxPackages 'ott')
+    if ($uninstallPackages.Count -eq 0) {
+        Stop-WithError "No core or ott packages in $PackagesFile"
+    }
+    $removed = 0
+    foreach ($package in $uninstallPackages) {
+        $out = (Invoke-BoxShell $address "pm uninstall --user 0 $package") -join ' '
+        if ($out -match 'Success') { $removed++ }
+        Invoke-BoxShell $address "am force-stop $package" | Out-Null
+    }
+    Write-Ok "Uninstalled $removed package(s) for user 0 (Netflix kept)"
+
+    Write-Step 'Disabling Jio STB Settings so Wi-Fi/Settings open stock Android TV Settings'
     $disabled = 0
-    foreach ($package in $packages) {
-        & $script:Adb -s $address shell "pm disable-user --user 0 $package" 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $disabled++ }
-        & $script:Adb -s $address shell "am force-stop $package" 2>$null | Out-Null
+    foreach ($package in @(Get-BoxPackages 'disable')) {
+        $out = (Invoke-BoxShell $address "pm disable-user --user 0 $package") -join ' '
+        if ($out -match 'disabled') { $disabled++ }
+        Invoke-BoxShell $address "am force-stop $package" | Out-Null
     }
+    Write-Ok "Disabled $disabled package(s)"
 
-    & $script:Adb -s $address shell 'settings put global ota_disable_automatic_update 1' 2>$null | Out-Null
+    Write-Step 'Locking CleanYourTV as Home and binding HomeKeyService + InputKeyService'
+    Invoke-BoxShell $address 'pm enable com.gathin.tvhome' | Out-Null
+    Invoke-BoxShell $address 'cmd package set-home-activity --user 0 com.gathin.tvhome/.MainActivity' | Out-Null
+    Invoke-BoxShell $address 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' | Out-Null
+    Invoke-BoxShell $address 'settings put secure accessibility_enabled 1' | Out-Null
+    Invoke-BoxShell $address 'settings put secure screensaver_components com.gathin.tvhome/.ClockDream' | Out-Null
+    Invoke-BoxShell $address 'settings put secure screensaver_enabled 1' | Out-Null
+    $homeNow = ((Invoke-BoxShell $address 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME') | Select-Object -Last 1)
+    if ($null -eq $homeNow) { $homeNow = '' }
+    $homeNow = ([string]$homeNow).Trim()
+    if ($homeNow -notmatch '^com\.gathin\.tvhome/') {
+        Stop-WithError "Home did not lock to CleanYourTV (got '$homeNow')."
+    }
+    Write-Ok "Home locked to $homeNow"
 
-    Write-Ok "Disabled $disabled package(s); automatic OTA updates off"
-    if ($Strict) { Write-Ok 'Strict mode: Jio Store and promo apps disabled' }
+    Write-Step 'Setting OTA off, AdGuard Private DNS and inactivity sleep off'
+    Set-BoxSetting $address 'global' 'ota_disable_automatic_update' '1'
+    Set-BoxSetting $address 'global' 'private_dns_mode' 'hostname'
+    Set-BoxSetting $address 'global' 'private_dns_specifier' 'dns.adguard-dns.com'
+    Set-BoxSetting $address 'system' 'screen_off_timeout' '2147483647'
+    Set-BoxSetting $address 'global' 'stay_on_while_plugged_in' '7'
+    Set-BoxSetting $address 'secure' 'sleep_timeout' '-1'
+    Set-BoxSetting $address 'secure' 'screensaver_activate_on_sleep' '0'
+    Enable-PersistentAdb $address
+    Write-Ok 'OTA frozen, AdGuard DNS set, inactivity sleep off, ADB persistent'
+
+    Install-OptionalApps $address $backupDir
+
+    if ($NoReboot) {
+        Write-Note 'Skipped reboot (-NoReboot). Reboot the box, then run: .\windows\stb.ps1 verify'
+    }
+    else {
+        if (-not (Restart-BoxAndWait $address)) {
+            Stop-WithError 'ADB did not come back after the reboot. Wake the box, then run: .\windows\stb.ps1 verify'
+        }
+        Write-Ok 'Box rebooted and ADB is back'
+        Connect-Adb $address -Prompt | Out-Null
+        $result = Invoke-BoxVerification $address
+        if ($result.Fail -gt 0) {
+            Write-Note "Verification reported $($result.Fail) failure(s); see verify.txt and screenshots."
+        }
+    }
 
     Write-Host ''
-    Write-Host 'Done. Reboot the box once and confirm it lands on the clean home.'
-    Write-Host "  Restore everything with:  .\windows\stb.ps1 restore"
+    Write-Host 'Done. Clean home, stock Settings, AdGuard DNS and sleep-off are applied.'
+    Write-Host "  Verify again:  .\windows\stb.ps1 verify"
+    Write-Host "  Rollback:      .state\backups\$(Split-Path -Leaf $backupDir)\rollback.ps1"
+}
+
+function Invoke-Verify {
+    Ensure-Adb
+    $address = Get-BoxAddress
+    Connect-Adb $address -Prompt | Out-Null
+    $result = Invoke-BoxVerification $address
+    if ($result.Fail -gt 0) {
+        Stop-WithError "Verification failed ($($result.Fail) check(s)). See .state\backups\$(Split-Path -Leaf (Split-Path -Parent $result.Report))\verify.txt"
+    }
+    Write-Ok 'All verification checks passed'
 }
 
 function Invoke-Restore {
@@ -1108,25 +1810,56 @@ function Invoke-Restore {
 
     Connect-Adb $address -Prompt | Out-Null
 
-    Write-Step 'Restoring the stock Jio launcher'
-    & $script:Adb -s $address shell 'cmd package install-existing com.iwedia.ui.rjio.launcher.reliance' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'pm enable com.iwedia.ui.rjio.launcher.reliance' 2>$null | Out-Null
-
-    Write-Step 'Re-enabling packages'
-    # restore re-enables everything the manifest knows about, strict included.
-    $packages = @(Get-BoxPackages 'core') + @(Get-BoxPackages 'strict')
-    foreach ($package in $packages) {
-        & $script:Adb -s $address shell "pm enable $package" 2>$null | Out-Null
+    $info = Get-BoxBackupDir $address
+    $backupDir = $info.Path
+    if (-not (Test-Path -LiteralPath (Join-Path $backupDir 'rollback.ps1'))) {
+        $latest = Get-LatestBackupDir
+        if ($latest -and (Test-Path -LiteralPath (Join-Path $latest 'rollback.ps1'))) {
+            $backupDir = $latest
+        }
+    }
+    $rollback = Join-Path $backupDir 'rollback.ps1'
+    if (Test-Path -LiteralPath $rollback) {
+        Write-Step "Running per-unit rollback: .state\backups\$(Split-Path -Leaf $backupDir)\rollback.ps1"
+        & $rollback -Target $address -Adb $script:Adb
+        Write-Ok 'Per-unit rollback finished'
+        return
     }
 
-    & $script:Adb -s $address shell 'settings put global ota_disable_automatic_update 0' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'settings put secure enabled_accessibility_services null; settings put secure accessibility_enabled 0' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'settings put secure screensaver_components null; settings put secure screensaver_enabled 0' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'cmd package set-home-activity --user 0 com.iwedia.ui.rjio.launcher.reliance/com.iwedia.ui.rjio.launcher.ui.intro.IntroActivity' 2>$null | Out-Null
-    & $script:Adb -s $address shell 'am start -W -a android.intent.action.MAIN -c android.intent.category.HOME' 2>$null | Out-Null
+    Write-Note 'No per-unit backup found; restoring manifest packages and default settings.'
+    $stockLauncher = @(Get-BoxPackagesByRole 'core' 'stock_launcher') | Select-Object -First 1
+    $packages = @(Get-BoxPackages 'core') + @(Get-BoxPackages 'ott') + @(Get-BoxPackages 'disable')
+
+    Write-Step 'Reinstalling and re-enabling packages'
+    foreach ($package in $packages) {
+        Invoke-BoxShell $address "cmd package install-existing --user 0 $package" | Out-Null
+        Invoke-BoxShell $address "pm enable --user 0 $package" | Out-Null
+    }
+
+    if ($stockLauncher) {
+        Write-Step 'Restoring the stock Jio launcher'
+        Invoke-BoxShell $address "cmd package install-existing --user 0 $stockLauncher" | Out-Null
+        Invoke-BoxShell $address "pm enable --user 0 $stockLauncher" | Out-Null
+        $component = ((Invoke-BoxShell $address "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME $stockLauncher") | Select-Object -Last 1)
+        if ($null -eq $component) { $component = '' }
+        $component = ([string]$component).Trim()
+        if ($component -match '/') {
+            Invoke-BoxShell $address "cmd package set-home-activity --user 0 $component" | Out-Null
+        }
+    }
+
+    Invoke-BoxShell $address 'settings put global ota_disable_automatic_update 0' | Out-Null
+    Invoke-BoxShell $address 'settings delete global private_dns_mode; settings delete global private_dns_specifier' | Out-Null
+    Invoke-BoxShell $address 'settings put system screen_off_timeout 600000' | Out-Null
+    Invoke-BoxShell $address 'settings put global stay_on_while_plugged_in 0' | Out-Null
+    Invoke-BoxShell $address 'settings delete secure sleep_timeout' | Out-Null
+    Invoke-BoxShell $address 'settings put secure screensaver_activate_on_sleep 1' | Out-Null
+    Invoke-BoxShell $address 'settings put secure enabled_accessibility_services null; settings put secure accessibility_enabled 0' | Out-Null
+    Invoke-BoxShell $address 'settings put secure screensaver_components null; settings put secure screensaver_enabled 0' | Out-Null
+    Invoke-BoxShell $address 'am start -W -a android.intent.action.MAIN -c android.intent.category.HOME' | Out-Null
 
     Write-Ok 'Stock launcher restored and packages re-enabled'
-    Write-Host "  CleanYourTV is still installed. Remove it with:"
+    Write-Host '  CleanYourTV is still installed. Remove it with:'
     Write-Host "    adb -s $address uninstall com.gathin.tvhome"
 }
 
@@ -1341,6 +2074,7 @@ switch ($Action) {
     'stop'    { Invoke-Stop }
     'unlock'  { Invoke-Unlock }
     'clean'   { Invoke-Clean }
+    'verify'  { Invoke-Verify }
     'restore' { Invoke-Restore }
     'connect' { Invoke-Connect }
     'cleanup' { Invoke-Cleanup }

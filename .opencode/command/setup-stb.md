@@ -1,10 +1,17 @@
 ---
-description: Unlock ADB and remove ads from a Jio STB over a LAN cable
+description: Back up, clean and verify a Jio STB over a LAN cable
 agent: build
 ---
 
 Read `AGENTS.md` and `README.md` first. Then drive the whole procedure yourself;
 I only touch the box when you ask.
+
+The clean step backs up to `.state/backups/<unit>/`, installs CleanYourTV v3.6.0
+with its config/permissions/home lock, removes the `packages.txt` Jio/OTT
+packages for user 0, sets stock Android TV Settings, AdGuard DNS and sleep-off,
+installs optional apps from `apps.txt` when their APKs are present, reboots once
+and verifies. Report model/build only and never print Wi-Fi SSIDs, serials, MACs
+or LAN addresses.
 
 Detect my OS first:
 - Linux: run `bash scripts/stb.sh next`

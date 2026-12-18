@@ -11,6 +11,8 @@ COMPOSE_FILE="$GUIDE_DIR/tls/docker-compose.yml"
 LAUNCHER_DIR="$REPO_ROOT/vendor/STB-Comprehensive-Guide/Custom Launcher"
 STATE_DIR="$REPO_ROOT/.state"
 PACKAGES_FILE="$REPO_ROOT/packages.txt"
+APPS_FILE="$REPO_ROOT/apps.txt"
+BACKUP_ROOT="$STATE_DIR/backups"
 NBI_URL="${NBI_URL:-http://127.0.0.1:7557}"
 STB_IP="${STB_IP:-192.168.10.2}"
 LAPTOP_IP="192.168.10.1"
@@ -72,6 +74,284 @@ pkg_list() {
   local group="$1"
   [ -f "$PACKAGES_FILE" ] || die "Missing package list: $PACKAGES_FILE"
   awk -v g="$group" '$1 == g { print $2 }' "$PACKAGES_FILE"
+}
+
+# Print the package(s) carrying a stable role from packages.txt.
+pkg_with_role() {
+  local group="$1" role="$2"
+  [ -f "$PACKAGES_FILE" ] || die "Missing package list: $PACKAGES_FILE"
+  awk -v g="$group" -v r="$role" '$1 == g && $3 == r { print $2 }' "$PACKAGES_FILE"
+}
+
+apps_dir() {
+  local dir="${APPS_DIR:-$REPO_ROOT/vendor/apps}"
+  case "$dir" in
+    /*) ;;
+    *) dir="$REPO_ROOT/$dir" ;;
+  esac
+  printf '%s\n' "$dir"
+}
+
+box_trim() {
+  printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+box_setting() {
+  local target="$1" ns="$2" key="$3"
+  box_shell "$target" "settings get $ns $key" 2>/dev/null | tr -d '\r' | tail -n 1 || true
+}
+
+box_set() {
+  local target="$1" ns="$2" key="$3" value="$4"
+  box_shell "$target" "settings put $ns $key $value" >/dev/null 2>&1 || true
+}
+
+# Stable per-unit backup folder name from model + build (never the serial).
+box_unit_key() {
+  local target="$1" model build key
+  model="$(box_shell "$target" 'getprop ro.product.model' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  build="$(box_shell "$target" 'getprop ro.build.display.id' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  if [ -n "${STB_UNIT:-}" ]; then
+    key="$STB_UNIT"
+  else
+    key="${model}-${build}"
+  fi
+  key="$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^_*//;s/_*$//')"
+  [ -n "$key" ] || key="unit"
+  printf '%s\n' "$key"
+}
+
+box_backup_dir() {
+  printf '%s/%s\n' "$BACKUP_ROOT" "$(box_unit_key "$1")"
+}
+
+pull_remote_file() {
+  local target="$1" remote="$2" local="$3"
+  rm -f "$local"
+  adb -s "$target" pull "$remote" "$local" >/dev/null 2>&1 || true
+  if [ -f "$local" ] && [ -s "$local" ]; then
+    return 0
+  fi
+  rm -f "$local"
+  return 1
+}
+
+make_rollback_files() {
+  local dir="$1" unit="$2" managed_ps="" managed_sh="" pkg stock_launcher stock_settings
+  for pkg in $(pkg_list core) $(pkg_list ott) $(pkg_list disable); do
+    managed_ps="${managed_ps:+$managed_ps, }'$pkg'"
+    managed_sh="${managed_sh:+$managed_sh }'$pkg'"
+  done
+  stock_launcher="$(pkg_with_role core stock_launcher | head -n 1)"
+  stock_settings="$(pkg_with_role disable stock_settings | head -n 1)"
+  [ -f "$REPO_ROOT/scripts/rollback.ps1.template" ] || die "Missing rollback.ps1.template"
+  [ -f "$REPO_ROOT/scripts/rollback.sh.template" ] || die "Missing rollback.sh.template"
+  sed -e "s|__MANAGED_PS__|$managed_ps|g" \
+      -e "s|__STOCK_LAUNCHER__|$stock_launcher|g" \
+      -e "s|__STOCK_SETTINGS__|$stock_settings|g" \
+      -e "s|__UNIT__|$unit|g" \
+      "$REPO_ROOT/scripts/rollback.ps1.template" > "$dir/rollback.ps1"
+  sed -e "s|__MANAGED_SH__|$managed_sh|g" \
+      -e "s|__STOCK_LAUNCHER__|$stock_launcher|g" \
+      -e "s|__STOCK_SETTINGS__|$stock_settings|g" \
+      -e "s|__UNIT__|$unit|g" \
+      "$REPO_ROOT/scripts/rollback.sh.template" > "$dir/rollback.sh"
+  chmod +x "$dir/rollback.sh" 2>/dev/null || true
+}
+
+# Save everything clean is about to change into .state/backups/<unit>/.
+backup_box() {
+  local target="$1" unit dir model build created home_component stock_launcher launcher_pkgs pkg remote base safe index launcher_count=0
+  unit="$(box_unit_key "$target")"
+  dir="$BACKUP_ROOT/$unit"
+  if [ -f "$dir/rollback.sh" ] && [ "${FORCE_BACKUP:-0}" != "1" ]; then
+    ok "Using existing backup: .state/backups/$unit"
+    return 0
+  fi
+  rm -rf "$dir"
+  mkdir -p "$dir/launcher" "$dir/tvhome" "$dir/screenshots"
+
+  model="$(box_shell "$target" 'getprop ro.product.model' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  build="$(box_shell "$target" 'getprop ro.build.display.id' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{\n  "unit": "%s",\n  "model": "%s",\n  "build": "%s",\n  "created_utc": "%s"\n}\n' \
+    "$unit" "$model" "$build" "$created" > "$dir/meta.json"
+
+  stock_launcher="$(pkg_with_role core stock_launcher | head -n 1)"
+  home_component=""
+  if [ -n "$stock_launcher" ]; then
+    home_component="$(box_shell "$target" "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME $stock_launcher" 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  fi
+  if ! printf '%s' "$home_component" | grep -q '/'; then
+    home_component="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  fi
+  if printf '%s' "$home_component" | grep -q '/' && ! printf '%s' "$home_component" | grep -q '^com\.gathin\.tvhome/'; then
+    printf '%s\n' "$home_component" > "$dir/stock_home_component.txt"
+  fi
+
+  launcher_pkgs="$stock_launcher"
+  if box_shell "$target" 'pm path com.gathin.tvhome' 2>/dev/null | grep -q '^package:'; then
+    launcher_pkgs="$launcher_pkgs
+com.gathin.tvhome"
+  fi
+  : > "$dir/launcher_manifest.txt"
+  for pkg in $launcher_pkgs; do
+    index=0
+    while IFS= read -r remote; do
+      [ -n "$remote" ] || continue
+      base="${remote##*/}"
+      safe="$(printf '%s-%s-%s' "$pkg" "$index" "$base" | tr -c 'A-Za-z0-9._-' '_')"
+      if pull_remote_file "$target" "$remote" "$dir/launcher/$safe"; then
+        printf '%s|launcher/%s\n' "$pkg" "$safe" >> "$dir/launcher_manifest.txt"
+        launcher_count=$((launcher_count + 1))
+      fi
+      index=$((index + 1))
+    done < <(box_shell "$target" "pm path $pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p')
+  done
+
+  box_shell "$target" 'pm list packages -d' 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | sort -u > "$dir/disabled_packages.txt" || true
+  box_shell "$target" 'pm list packages' 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | sort -u > "$dir/packages_before.txt" || true
+
+  if grep -qx 'com.gathin.tvhome' "$dir/packages_before.txt" 2>/dev/null; then
+    local tmp="/data/local/tmp/jio-tvhome-backup" names name
+    box_shell "$target" "content read --uri content://com.gathin.tvhome.theme/config.json > $tmp-config.json 2>/dev/null" >/dev/null 2>&1 || true
+    if ! pull_remote_file "$target" "$tmp-config.json" "$dir/tvhome/config.json"; then
+      pull_remote_file "$target" '/sdcard/Android/data/com.gathin.tvhome/files/config.json' "$dir/tvhome/config.json" || true
+    fi
+    if [ -f "$dir/tvhome/config.json" ] && ! tr -d ' \t\r\n' < "$dir/tvhome/config.json" | grep -q '^{.*}$'; then
+      rm -f "$dir/tvhome/config.json"
+    fi
+
+    box_shell "$target" "content read --uri content://com.gathin.tvhome.theme/wallpaper.jpg > $tmp-wallpaper.jpg 2>/dev/null" >/dev/null 2>&1 || true
+    pull_remote_file "$target" "$tmp-wallpaper.jpg" "$dir/tvhome/wallpaper.jpg" \
+      || pull_remote_file "$target" '/sdcard/Android/data/com.gathin.tvhome/files/wallpaper.jpg' "$dir/tvhome/wallpaper.jpg" \
+      || true
+
+    names="$(box_shell "$target" 'ls -1 /sdcard/Android/data/com.gathin.tvhome/files/wallpapers 2>/dev/null' 2>/dev/null | tr -d '\r' | grep -E '\.(jpg|jpeg|png|webp)$|^captions\.txt$' || true)"
+    if [ -n "$names" ]; then
+      mkdir -p "$dir/tvhome/wallpapers"
+      while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        box_shell "$target" "content read --uri content://com.gathin.tvhome.theme/wallpapers/$name > $tmp-$name 2>/dev/null" >/dev/null 2>&1 || true
+        if ! pull_remote_file "$target" "$tmp-$name" "$dir/tvhome/wallpapers/$name"; then
+          pull_remote_file "$target" "/sdcard/Android/data/com.gathin.tvhome/files/wallpapers/$name" "$dir/tvhome/wallpapers/$name" || true
+        fi
+      done <<EOF
+$names
+EOF
+    fi
+    box_shell "$target" "rm -f $tmp-* 2>/dev/null" >/dev/null 2>&1 || true
+  fi
+
+  : > "$dir/settings_before.txt"
+  for spec in \
+    "global:ota_disable_automatic_update" \
+    "global:adb_enabled" \
+    "global:development_settings_enabled" \
+    "global:private_dns_mode" \
+    "global:private_dns_specifier" \
+    "global:stay_on_while_plugged_in" \
+    "global:auto_time" \
+    "global:auto_time_zone" \
+    "secure:enabled_accessibility_services" \
+    "secure:accessibility_enabled" \
+    "secure:enabled_notification_listeners" \
+    "secure:screensaver_components" \
+    "secure:screensaver_enabled" \
+    "secure:screensaver_activate_on_sleep" \
+    "secure:sleep_timeout" \
+    "secure:user_setup_complete" \
+    "secure:tv_user_setup_complete" \
+    "system:screen_off_timeout"; do
+    ns="${spec%%:*}"
+    key="${spec#*:}"
+    value="$(box_setting "$target" "$ns" "$key")"
+    printf '%s|%s|%s\n' "$ns" "$key" "$value" >> "$dir/settings_before.txt"
+  done
+
+  : > "$dir/added_packages.txt"
+  make_rollback_files "$dir" "$unit"
+  ok "Backed up launcher APKs ($launcher_count), disabled packages and settings to .state/backups/$unit"
+}
+
+install_optional_apps() {
+  local target="$1" backup_dir="$2" root line apk pkg ver grants appops added_file installed=0 skipped=0
+  local actual perm op mode spec
+  [ -f "$APPS_FILE" ] || return 0
+  root="$(apps_dir)"
+  added_file="$backup_dir/added_packages.txt"
+  [ -f "$added_file" ] || : > "$added_file"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="$(box_trim "$line")"
+    [ -n "$line" ] || continue
+    IFS='|' read -r apk pkg ver grants appops <<< "$line"
+    apk="$(box_trim "$apk")"
+    pkg="$(box_trim "$pkg")"
+    ver="$(box_trim "$ver")"
+    grants="$(box_trim "$grants")"
+    appops="$(box_trim "$appops")"
+    [ -n "$apk" ] && [ -n "$pkg" ] || continue
+    if [ ! -f "$root/$apk" ]; then
+      warn "Optional app skipped (APK not found): $apk"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    info "Installing optional app $apk"
+    if ! adb -s "$target" install -r "$root/$apk" >/dev/null 2>&1; then
+      warn "Could not install $apk"
+      continue
+    fi
+    actual="$(box_shell "$target" "dumpsys package $pkg" 2>/dev/null | tr -d '\r' | sed -n 's/.*versionName=\([^ ]*\).*/\1/p' | head -n 1 || true)"
+    if [ -n "$actual" ] && [ "$actual" != "$ver" ]; then
+      warn "$pkg version is $actual (expected $ver)"
+    fi
+    for perm in $(printf '%s' "$grants" | tr ',' ' '); do
+      box_shell "$target" "pm grant $pkg $perm" >/dev/null 2>&1 || true
+    done
+    for spec in $(printf '%s' "$appops" | tr ',' ' '); do
+      case "$spec" in
+        *=*) op="${spec%%=*}"; mode="${spec#*=}" ;;
+        *) op="$spec"; mode="allow" ;;
+      esac
+      [ -n "$op" ] && box_shell "$target" "appops set $pkg $op $mode" >/dev/null 2>&1 || true
+    done
+    if [ -n "$appops" ]; then
+      box_shell "$target" 'appops write-settings' >/dev/null 2>&1 || true
+    fi
+    if ! grep -qx "$pkg" "$backup_dir/packages_before.txt" 2>/dev/null; then
+      printf '%s\n' "$pkg" >> "$added_file"
+    fi
+    ok "Installed $apk ($pkg $ver)"
+    installed=$((installed + 1))
+  done < "$APPS_FILE"
+  if [ "$installed" -gt 0 ]; then
+    warn "Jio Installer may show a one-time ALLOW prompt on the TV when it installs an APK."
+  fi
+  if [ "$skipped" -gt 0 ]; then
+    warn "$skipped optional APK(s) not present in $root (see apps.txt)."
+  fi
+  return 0
+}
+
+reboot_box_and_wait() {
+  local target="$1" timeout="${2:-240}" i=0 state boot
+  info "Rebooting the box once"
+  adb -s "$target" reboot >/dev/null 2>&1 || true
+  sleep 6
+  while [ "$i" -lt "$timeout" ]; do
+    state="$(adb_connect "$target" || true)"
+    if [ "$state" = "device" ]; then
+      boot="$(box_shell "$target" getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+      if [ "$boot" = "1" ]; then
+        sleep 3
+        return 0
+      fi
+    fi
+    sleep 3
+    i=$((i + 3))
+  done
+  return 1
 }
 
 # First wired Ethernet interface reported by NetworkManager (Linux) or

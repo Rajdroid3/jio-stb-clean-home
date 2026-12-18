@@ -288,10 +288,10 @@ elif [ "$ADB_PORT" = open ] && [ "$ADB_DEVICE" != yes ]; then
 elif [ "$CLEAN_HOME" = no ]; then
   NEXT_ACTION=clean
   NEXT_COMMAND="bash $ENTRY clean $STB_IP:5555"
-  NEXT_INSTRUCTION="Install the clean home and disable ads, telemetry and OTA."
+  NEXT_INSTRUCTION="Back up the box, install CleanYourTV v3.6.0, uninstall Jio/OTT packages, set stock Settings, AdGuard DNS and sleep-off, install optional apps, reboot and verify."
 else
   NEXT_ACTION="done"
-  NEXT_INSTRUCTION="The box is already cleaned. Nothing else to do."
+  NEXT_INSTRUCTION="The box is cleaned. Run verify if needed, then cleanup and move the cable back to the router."
 fi
 
 # ---------------------------------------------------------------------------

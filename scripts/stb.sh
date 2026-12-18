@@ -2,7 +2,7 @@
 # One entry point for every Linux and macOS step. Mirrors windows/stb.ps1 so an
 # agent only has to learn one vocabulary:
 #
-#   doctor  start  stop  unlock  clean  restore  connect  cleanup  next  help
+#   doctor  start  stop  unlock  clean  verify  restore  connect  cleanup  next  help
 #
 #   bash scripts/stb.sh doctor           human-readable health check
 #   bash scripts/stb.sh next             machine-readable state + next action
@@ -11,13 +11,14 @@
 #   bash scripts/stb.sh unlock           queue ADB + wait for the box
 #   bash scripts/stb.sh unlock --queue   queue only (then the agent can prompt)
 #   bash scripts/stb.sh unlock --wait-only  wait for ADB after the cold boot
-#   bash scripts/stb.sh clean            clean home + ads off
-#   bash scripts/stb.sh restore          put the stock launcher back
+#   bash scripts/stb.sh clean            back up, clean home, DNS/sleep, apps, reboot, verify
+#   bash scripts/stb.sh verify           re-check after reboot and save screenshots
+#   bash scripts/stb.sh restore          run the per-unit rollback
 #   bash scripts/stb.sh connect          connect ADB over the LAN
 #   sudo bash scripts/stb.sh stop        stop the stack, keep the network
 #   sudo bash scripts/stb.sh cleanup     restore the laptop's networking
 #
-# clean and restore default to 192.168.10.2:5555; pass another address to override.
+# clean, verify and restore default to 192.168.10.2:5555; pass another address to override.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -66,6 +67,10 @@ case "$ACTION" in
   clean)
     has_target "$@" || set -- "$@" "192.168.10.2:5555"
     exec bash "$HERE/jio-clean-home.sh" "$@"
+    ;;
+  verify)
+    has_target "$@" || set -- "$@" "192.168.10.2:5555"
+    exec bash "$HERE/verify-stb.sh" "$@"
     ;;
   restore)
     has_target "$@" || set -- "$@" "192.168.10.2:5555"

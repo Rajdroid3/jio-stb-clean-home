@@ -5,15 +5,23 @@ on:
     paths:
       - 'windows/**'
       - 'packages.txt'
+      - 'apps.txt'
+      - 'scripts/rollback.ps1.template'
+      - 'scripts/rollback.sh.template'
       - 'scripts/acs.py'
       - 'scripts/tests/acs-test.py'
+      - 'vendor/STB-Comprehensive-Guide/Custom Launcher/**'
       - '.github/workflows/windows.yml'
   pull_request:
     paths:
       - 'windows/**'
       - 'packages.txt'
+      - 'apps.txt'
+      - 'scripts/rollback.ps1.template'
+      - 'scripts/rollback.sh.template'
       - 'scripts/acs.py'
       - 'scripts/tests/acs-test.py'
+      - 'vendor/STB-Comprehensive-Guide/Custom Launcher/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
@@ -57,8 +65,42 @@ jobs:
       - name: Read the shared package manifest
         shell: pwsh
         run: |
-          # clean and restore read packages.txt through this function, so make
-          # sure it is present and returns both groups.
+          # clean, restore and verify read packages.txt through these functions.
+          $tokens = $null
+          $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'windows/stb.ps1'), [ref]$tokens, [ref]$errors)
+          $names = @('Get-BoxPackages', 'Get-BoxPackagesByRole')
+          foreach ($name in $names) {
+            $fn = $ast.FindAll({
+              param($node)
+              $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+              $node.Name -eq $name
+            }, $true) | Select-Object -First 1
+            if (-not $fn) { Write-Error "$name not found"; exit 1 }
+            . ([scriptblock]::Create($fn.Extent.Text))
+          }
+          $PackagesFile = (Resolve-Path 'packages.txt').Path
+
+          $core = @(Get-BoxPackages 'core')
+          $ott = @(Get-BoxPackages 'ott')
+          $disable = @(Get-BoxPackages 'disable')
+          $keep = @(Get-BoxPackages 'keep')
+          if ($core.Count -eq 0 -or $ott.Count -eq 0 -or $disable.Count -eq 0 -or $keep.Count -eq 0) {
+            Write-Error 'packages.txt did not return all groups'
+            exit 1
+          }
+          $stockLauncher = @(Get-BoxPackagesByRole 'core' 'stock_launcher')
+          $stockSettings = @(Get-BoxPackagesByRole 'disable' 'stock_settings')
+          if ($stockLauncher.Count -ne 1 -or $stockSettings.Count -ne 1) {
+            Write-Error 'packages.txt roles are missing or duplicated'
+            exit 1
+          }
+          "packages: $($core.Count) core + $($ott.Count) ott + $($disable.Count) disable + $($keep.Count) keep"
+
+      - name: Optional apps manifest and rollback template
+        shell: pwsh
+        run: |
           $tokens = $null
           $errors = $null
           $ast = [System.Management.Automation.Language.Parser]::ParseFile(
@@ -66,19 +108,54 @@ jobs:
           $fn = $ast.FindAll({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-            $node.Name -eq 'Get-BoxPackages'
+            $node.Name -eq 'Get-OptionalApps'
           }, $true) | Select-Object -First 1
-          if (-not $fn) { Write-Error 'Get-BoxPackages not found'; exit 1 }
+          if (-not $fn) { Write-Error 'Get-OptionalApps not found'; exit 1 }
           . ([scriptblock]::Create($fn.Extent.Text))
-          $PackagesFile = (Resolve-Path 'packages.txt').Path
+          $AppsFile = (Resolve-Path 'apps.txt').Path
+          $apps = @(Get-OptionalApps)
+          if ($apps.Count -eq 0) { Write-Error 'apps.txt returned no apps'; exit 1 }
+          foreach ($app in $apps) {
+            if (-not $app.Apk -or -not $app.Package -or -not $app.Version) {
+              Write-Error "incomplete apps.txt entry: $($app.Apk)"
+              exit 1
+            }
+          }
+          "apps: $($apps.Count) optional entries"
 
-          $core = @(Get-BoxPackages 'core')
-          $strict = @(Get-BoxPackages 'strict')
-          if ($core.Count -eq 0 -or $strict.Count -eq 0) {
-            Write-Error 'packages.txt did not return both groups'
+          $templatePath = (Resolve-Path 'scripts/rollback.ps1.template').Path
+          $text = Get-Content -LiteralPath $templatePath -Raw
+          $text = $text.Replace('__MANAGED_PS__', "'org.example.one', 'org.example.two'").
+            Replace('__STOCK_LAUNCHER__', 'org.example.launcher').
+            Replace('__STOCK_SETTINGS__', 'org.example.settings').
+            Replace('__UNIT__', 'test-unit')
+          $t2 = $null; $e2 = $null
+          [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$t2, [ref]$e2) | Out-Null
+          if ($e2.Count -gt 0) {
+            $e2 | ForEach-Object { Write-Error "rollback template: $($_.Message)" }
             exit 1
           }
-          "packages: $($core.Count) core + $($strict.Count) strict"
+          'rollback template: parses'
+
+      - name: Clean flow pieces
+        shell: pwsh
+        run: |
+          $src = Get-Content (Resolve-Path 'windows/stb.ps1') -Raw
+          foreach ($needle in @(
+              'Backup-BoxState', 'New-RollbackScript', 'Install-OptionalApps',
+              'Invoke-BoxVerification', 'Restart-BoxAndWait', 'rollback.ps1.template',
+              'apps.txt', 'private_dns_specifier', 'screensaver_activate_on_sleep',
+              'appops write-settings', 'GuardRevival')) {
+            if ($src -notmatch [regex]::Escape($needle)) {
+              Write-Error "windows/stb.ps1 is missing $needle"
+              exit 1
+            }
+          }
+          if (-not (Test-Path 'vendor/STB-Comprehensive-Guide/Custom Launcher/config.json')) {
+            Write-Error 'launcher config.json is missing'
+            exit 1
+          }
+          'clean flow: present'
 
       - name: Help runs and exits 0
         shell: pwsh

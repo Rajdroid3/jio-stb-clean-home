@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Disable Jio's ad, telemetry, promo and OTA services. Idempotent and reversible.
+# Uninstall Jio bloat/OTT apps, disable the Jio settings app, and apply
+# OTA-off, AdGuard Private DNS, sleep-off and persistent ADB settings.
 #
-#   bash scripts/jio-ads-off.sh [ip:5555] [--strict]
+#   bash scripts/jio-ads-off.sh [ip:5555]
 #
-# Default  : removes ads/telemetry/OTA only. Every app you can open still opens.
-# --strict : also disables Jio Store and the Jio promo apps (games, news, cloud PC).
+# Reads package groups from packages.txt. The full `clean` flow calls this
+# after install-launcher.sh; run it standalone only on a box that already has
+# CleanYourTV as Home.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-STRICT=0
 TARGET=""
 for a in "$@"; do
   case "$a" in
-    --strict) STRICT=1 ;;
     -h|--help) usage_block "$0"; exit 0 ;;
+    --strict|-*) ;;
     *) TARGET="$a" ;;
   esac
 done
@@ -23,32 +24,47 @@ if [ -z "$TARGET" ]; then
 fi
 TARGET="$(resolve_adb_target "$TARGET")"
 
-info "Applying ad/telemetry/OTA lockdown on $TARGET"
+info "Uninstalling Jio bloat, OTA/telemetry, command-push and OTT apps for user 0"
 
-# The package groups live in packages.txt, shared with the Windows port.
-CORE="$(pkg_list core)"
-STRICT_PKGS="$(pkg_list strict)"
-
-PKGS="$CORE"
-if [ "$STRICT" -eq 1 ]; then
-  PKGS="$CORE $STRICT_PKGS"
+STOCK_LAUNCHER="$(pkg_with_role core stock_launcher | head -n 1)"
+CLEAN_HOME_INSTALLED=no
+if box_shell "$TARGET" 'pm path com.gathin.tvhome' 2>/dev/null | grep '^package:' >/dev/null; then
+  CLEAN_HOME_INSTALLED=yes
 fi
 
-n=0
-for p in $PKGS; do
-  if box_shell "$TARGET" "pm disable-user --user 0 $p" >/dev/null 2>&1; then
-    n=$((n + 1))
+removed=0
+for p in $(pkg_list core) $(pkg_list ott); do
+  if [ "$p" = "$STOCK_LAUNCHER" ] && [ "$CLEAN_HOME_INSTALLED" != yes ]; then
+    warn "Skipping $p: install CleanYourTV first (bash scripts/install-launcher.sh $TARGET)"
+    continue
   fi
+  out="$(box_shell "$TARGET" "pm uninstall --user 0 $p" 2>/dev/null | tr -d '\r' || true)"
+  case "$out" in
+    *Success*) removed=$((removed + 1)) ;;
+  esac
   box_shell "$TARGET" "am force-stop $p" >/dev/null 2>&1 || true
 done
-box_shell "$TARGET" 'settings put global ota_disable_automatic_update 1' >/dev/null 2>&1 || true
+ok "Uninstalled $removed package(s) for user 0 (Netflix kept)"
+
+info "Disabling Jio STB Settings so Wi-Fi/Settings open stock Android TV Settings"
+disabled=0
+for p in $(pkg_list disable); do
+  out="$(box_shell "$TARGET" "pm disable-user --user 0 $p" 2>/dev/null | tr -d '\r' || true)"
+  case "$out" in
+    *disabled*) disabled=$((disabled + 1)) ;;
+  esac
+  box_shell "$TARGET" "am force-stop $p" >/dev/null 2>&1 || true
+done
+ok "Disabled $disabled package(s)"
+
+info "Setting OTA off, AdGuard Private DNS, sleep off and persistent ADB"
+box_set "$TARGET" global ota_disable_automatic_update 1
 enable_persistent_adb "$TARGET" \
   || die "Could not store persistent Developer Options/ADB settings. Re-run: bash scripts/stb.sh clean $TARGET"
-ok "Developer Options + ADB enabled and set to survive reboots"
-
-ok "Disabled $n package(s); automatic OTA updates off"
-if [ "$STRICT" -eq 1 ]; then
-  ok "Strict mode: Jio Store and promo apps disabled"
-fi
-echo
-echo "  Restore everything with:  bash scripts/jio-restore-home.sh $TARGET"
+box_set "$TARGET" global private_dns_mode hostname
+box_set "$TARGET" global private_dns_specifier dns.adguard-dns.com
+box_set "$TARGET" system screen_off_timeout 2147483647
+box_set "$TARGET" global stay_on_while_plugged_in 7
+box_set "$TARGET" secure sleep_timeout -1
+box_set "$TARGET" secure screensaver_activate_on_sleep 0
+ok "OTA frozen, AdGuard DNS set, inactivity sleep off, ADB persistent"

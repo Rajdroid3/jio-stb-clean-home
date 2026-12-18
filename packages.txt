@@ -4,28 +4,68 @@
 # Read by scripts/jio-*.sh, windows/stb.ps1 and scripts/check-docs.py. Do not
 # copy these names into a script or a document; reference this file instead.
 #
-# group  package
-# -----  -------
-# core   disabled by `clean`: ads, analytics, telemetry, diagnostics, OTA
-# strict additionally disabled by `clean --strict`: Jio Store and promo apps
+# Format: group  package  [role]
+# -----  -------  ----
+# core    uninstalled for user 0 by `clean`: stock launcher, ads, telemetry,
+#         diagnostics, OTA/FOTA updaters, Jio bloat and promo apps
+# ott     other preinstalled OTT apps uninstalled for user 0 by `clean`
+# disable disabled (not uninstalled) with `pm disable-user --user 0`
+# keep    never removed: preserved hardware/TV services and Netflix
 #
-# `restore` re-enables every package listed here.
+# Roles are stable handles for scripts (for example the stock launcher to
+# restore and the stock settings app to disable).
+#
+# `restore` reinstalls/re-enables every package in core, ott and disable.
 
-core    com.jio.stbadservice
-core    com.jio.bioscopecontentservice
-core    com.jio.systemstats
-core    com.rjil.podlogservice
-core    com.jio.adc.aka
-core    com.jio.adc.embedded
-core    com.jio.backgroundscheduler
-core    com.jio.stb.remotediagnose
-core    com.jio.stb.bot
-core    com.jio.screensaver
-core    com.jio.httpupdate
-core    com.jio.usbupdate
+core     com.iwedia.ui.rjio.launcher.reliance    stock_launcher
+core     com.jio.media.stb.ondemand.patchwall
+core     com.jio.tr069client
+core     com.jio.httpupdate
+core     com.jio.usbupdate
+core     com.jio.store
+core     com.rjil.jio.stb.commandreceiver
+core     com.jio.adc.aka
+core     com.jio.adc.embedded
+core     com.jio.backgroundscheduler
+core     com.jio.stb.rcuupdate
+core     com.aksys.jiogamepad
+core     com.jio.stbwidget
+core     com.jio.stb.bot
+core     com.jio.stbadservice
+core     com.jio.systemstats
+core     com.rjil.podlogservice
+core     com.jio.stb.remotediagnose
+core     com.jio.bioscopecontentservice
+core     com.jio.appoptimizer
+core     com.jio.smartmemorymanager
+core     com.jio.jiopay
+core     com.jiostb.jiogames
+core     com.jio.screensaver
+core     com.jio.stb.screensaver
+core     com.jio.universalsetup
+core     com.omni.simplesetup
+core     com.omni.sci
+core     com.jio.web
+core     com.jio.yt
+core     com.android.app.jio.voiceassist
+core     com.jio.myhome.mediasharedmp
+core     com.jiostb.fti
+core     com.jiostb.inactivitytimer
 
-strict  com.jio.store
-strict  com.jio.media.jionewsstb
-strict  com.jio.jiocloudpc
-strict  com.jiostb.jiogames
-strict  com.aksys.jiogamepad
+ott      com.amazon.amazonvideo.livingroom
+ott      in.startv.hotstar
+ott      com.jiotv.sonyliv
+ott      com.zee5.aosp
+ott      com.suntv.sunnxt
+
+disable  com.rjil.jiostbsetting                   stock_settings
+
+keep     com.jio.stb.jioservice
+keep     com.jio.sdk
+keep     com.iwedia.bluetoothconnectionservice
+keep     com.jio.remote.btserver
+keep     com.rjl.mobileremote.receiver
+keep     com.jio.stb.tifextn
+keep     com.jio.dialserver
+keep     com.netflix.ninja
+keep     com.netflix.partnertoken

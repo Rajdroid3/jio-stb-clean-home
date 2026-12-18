@@ -1,8 +1,9 @@
 # Jio STB Clean Home
 
 > Turn a JioFiber set-top box into an ad-free box with a clean launcher, over one
-> LAN cable. No root on the box, no firmware flashing, every streaming app keeps
-> working, and everything is reversible. Works on Linux, macOS and Windows.
+> LAN cable. No root on the box, no firmware flashing, Netflix and the TV/hardware
+> services stay, and everything is reversible with a per-unit backup and rollback
+> script. Works on Linux, macOS and Windows.
 
 If you are an AI agent: clone this repo, then read AGENTS.md and follow it end to
 end. You drive every command; ask the user only for the physical actions (plug
@@ -33,3 +34,11 @@ JHS and other families are unsupported — stop and say so.
 
 The unlock step also sets `development_settings_enabled=1` and `adb_enabled=1`,
 so Developer Options and ADB persist across reboots without the local server.
+
+The clean step reads packages from packages.txt (core/ott uninstalled for user 0,
+disable disabled, keep never touched), backs up to .state/backups/<unit>/, installs
+CleanYourTV v3.6.0 with its config/permissions/home lock, sets stock Android TV
+Settings, AdGuard Private DNS and sleep-off, installs optional apps from apps.txt
+when present in vendor/apps/, reboots once and runs verify. restore runs the
+generated per-unit rollback. Never print Wi-Fi SSIDs, serials, MACs or LAN
+addresses; report model and build only.

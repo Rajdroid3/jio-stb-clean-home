@@ -1,9 +1,12 @@
 # AGENTS.md — the runbook for the coding agent
 
 You are the driver. The user is helping with their hands, not their terminal.
-Your job: take a stock **JioFiber set-top box** to an ad-free **CleanYourTV**
-home over one LAN cable, on **Linux, macOS or Windows**, without the user having
-to work out a single command.
+Your job: take a stock **JioFiber set-top box** to an ad-free **CleanYourTV
+v3.6.0** home over one LAN cable, on **Linux, macOS or Windows**, without the
+user having to work out a single command. The clean step backs up the box
+first, removes the manifest-listed Jio/OTT packages, sets stock Android TV
+Settings, AdGuard Private DNS and sleep-off, installs optional apps when their
+APKs are present, reboots once and verifies the result.
 
 Read this whole file first. Then run the loop below. Do not improvise commands
 that are not printed by `next`.
@@ -128,7 +131,7 @@ before the user has seen the clean home.
 | `connect` | you | ADB port is open but this PC is not attached; run the wait form to connect |
 | `accept_adb` | user | tick **Always allow** and press **Allow** on the TV |
 | `switch_containers` | user | Docker Desktop → *Switch to Linux containers* |
-| `clean` | you | install CleanYourTV, remove stock launcher, disable ads/OTA |
+| `clean` | you | back up, install CleanYourTV v3.6.0, remove manifest packages, set Settings/DNS/sleep, optional apps, reboot, verify |
 | `done` | you | verify, then `cleanup` and tell the user to move the cable |
 
 `NEXT_COMMAND` is always a literal command. `NEXT_INSTRUCTION` is what to say to
@@ -195,10 +198,13 @@ Say one action at a time. Wait for confirmation before continuing.
 2. **Never ask for or store a Wi-Fi password.** If you must read one, keep it in
    a variable and never echo it.
 3. **Ask before anything destructive** that is not in the standard flow:
-   uninstalling an app, disabling a package not on the list, factory reset,
-   `adb reboot`, deleting a network profile you did not create.
+   uninstalling a package outside `packages.txt`, disabling a package not on
+   the list, factory reset, `adb reboot` outside `clean`, deleting a network
+   profile you did not create.
 4. **Do not modify firmware, bootloader, or recovery.** Not needed.
-5. **Keep every streaming app enabled.** If a step would disable one, stop.
+5. **Only remove what `packages.txt` lists.** Never touch the `keep` group
+   (hardware/TV services, Netflix), system overlays, or `com.droidlogic.*`.
+   Never print Wi-Fi SSIDs or credentials from the box.
 6. **Verify each step.** A command that returned is not proof; re-run `next`.
 7. **Use the user's terminal for `sudo`.** Do not assume passwordless sudo.
 
@@ -209,22 +215,38 @@ Say one action at a time. Wait for confirmation before continuing.
 `next` reports `NEXT_ACTION=done` when all of this is true:
 
 - `CLEAN_HOME=yes` — CleanYourTV is the default launcher.
-- These are disabled for user 0 (the clean step does it):
-  `com.jio.stbadservice`, `com.jio.bioscopecontentservice`,
-  `com.jio.systemstats`, `com.rjil.podlogservice`, `com.jio.adc.aka`,
-  `com.jio.adc.embedded`, `com.jio.backgroundscheduler`,
-  `com.jio.stb.remotediagnose`, `com.jio.stb.bot`, `com.jio.screensaver`,
-  `com.jio.httpupdate`, `com.jio.usbupdate`.
-- `ota_disable_automatic_update=1`.
-- Developer Options and ADB persist across reboots (`development_settings_enabled=1`
-  and `adb_enabled=1`), verified without the local ACS running.
-- JioTV+, Live TV, Netflix, Prime Video, Hotstar, Sun NXT, the remote, casting
-  and Settings still open.
+- A per-unit backup and rollback script exist under
+  `.state/backups/<model>-<build>/` (never named from the serial).
+- Every package in the `core` and `ott` groups of `packages.txt` is
+  uninstalled for user 0, and the `disable` group (`stock_settings`) is
+  disabled for user 0 so Wi-Fi and Settings open stock Android TV Settings.
+- `ota_disable_automatic_update=1`, `adb_enabled=1` and
+  `development_settings_enabled=1` persist across reboots without the local ACS.
+- AdGuard Private DNS is set (`private_dns_mode=hostname`,
+  `private_dns_specifier=dns.adguard-dns.com`) and DNS validation/ad-blocking
+  were checked.
+- Inactivity sleep is off (`screen_off_timeout=2147483647`,
+  `stay_on_while_plugged_in=7`, `sleep_timeout=-1`,
+  `screensaver_activate_on_sleep=0`), and `user_setup_complete=1` /
+  `tv_user_setup_complete=1`.
+- CleanYourTV v3.6.0 has `config.json` with `app_library` + `tile_menu`, its
+  permissions (`ACCESS_FINE_LOCATION`, `WRITE_SECURE_SETTINGS`), auto-start
+  appops and `GuardRevival` notification listener, is locked as permanent Home
+  with `HomeKeyService` + `InputKeyService` bound and `Crashed services: []`.
+- Optional apps from `apps.txt` whose APKs are present in `vendor/apps/` (or
+  the folder passed with `-AppsDir` / `--apps-dir`) are installed; missing APKs
+  are skipped with a warning. Jio Installer may show a one-time TV **ALLOW**
+  prompt when it installs an APK.
+- The box rebooted once and `verify` passed (or its report is shown): Home key,
+  Wi-Fi SSID visible (never print it), clock/date, stock Settings pills, Tile
+  Menu, AdGuard DNS, kept services and screenshots saved under
+  `.state/backups/<unit>/screenshots/`.
+- Netflix and every package in the `keep` group still exist.
 - The laptop's networking is restored and the cable is back on the router.
 
-`--strict` / `-Strict` additionally disables Jio Store and the promo apps. Only
-use it if the user explicitly asks, and warn that the box has **no Play Store**,
-so Jio Store is the only way to install apps.
+There is no separate `--strict` mode: the expanded `packages.txt` list is the
+default. If the user asks to keep a particular OTT app, edit or override the
+manifest deliberately and say so; never silently skip a listed package.
 
 ---
 
@@ -239,6 +261,7 @@ so Jio Store is the only way to install apps.
 | unlock (queue) | `bash scripts/stb.sh unlock --queue` |
 | unlock (wait) | `bash scripts/stb.sh unlock --wait-only` |
 | clean | `bash scripts/stb.sh clean 192.168.10.2:5555` |
+| verify | `bash scripts/stb.sh verify 192.168.10.2:5555` |
 | restore | `bash scripts/stb.sh restore 192.168.10.2:5555` |
 | connect | `bash scripts/stb.sh connect` |
 | stop | `sudo bash scripts/stb.sh stop` |
@@ -257,6 +280,7 @@ The commands are identical on macOS; only the laptop-side implementation differs
 | unlock (queue) | `.\windows\stb.ps1 unlock -QueueOnly` |
 | unlock (wait) | `.\windows\stb.ps1 unlock -WaitOnly` |
 | clean | `.\windows\stb.ps1 clean` |
+| verify | `.\windows\stb.ps1 verify` |
 | restore | `.\windows\stb.ps1 restore` |
 | connect | `.\windows\stb.ps1 connect` |
 | stop | `.\windows\stb.ps1 stop` |
@@ -340,12 +364,40 @@ be separate, and the wait must not block before the user knows what to do.
 Linux / macOS: `bash scripts/stb.sh clean 192.168.10.2:5555`
 Windows: `.\windows\stb.ps1 clean`
 
-Installs CleanYourTV, makes it home, removes the stock launcher for user 0,
-disables the ad/telemetry/OTA packages, freezes automatic updates, and
-re-applies the persistent Developer Options/ADB settings from the unlock step.
+The clean step does all of this itself, in order:
 
-Checkpoint: `next` shows `CLEAN_HOME=yes`. Reboot the box once; it must land on
-CleanYourTV, and every app must still open.
+1. Backs up the box to `.state/backups/<model>-<build>/` (launcher APK(s),
+   `disabled_packages.txt`, existing CleanYourTV `config.json`/wallpapers,
+   Android settings) and generates `rollback.ps1` and `rollback.sh`. Never use
+   the serial in the folder name.
+2. Installs CleanYourTV v3.6.0 (`versionCode 15`), writes `config.json`
+   (`app_library: true`, `tile_menu: true`), grants location +
+   `WRITE_SECURE_SETTINGS`, allows `AUTO_START`/`APP_AUTO_START` +
+   `appops write-settings`, registers `GuardRevival`, sets setup-complete flags,
+   locks `com.gathin.tvhome/.MainActivity` as Home and binds `HomeKeyService` +
+   `InputKeyService`.
+3. Uninstalls every `core` and `ott` package in `packages.txt` for user 0 with
+   `pm uninstall --user 0` (Netflix and `keep` packages are untouched).
+4. Disables the `disable` group with `pm disable-user --user 0` so Wi-Fi and
+   Settings open stock `com.android.tv.settings`.
+5. Sets `ota_disable_automatic_update=1`, `adb_enabled=1`,
+   `development_settings_enabled=1`, AdGuard Private DNS
+   (`private_dns_mode=hostname`, `private_dns_specifier=dns.adguard-dns.com`)
+   and sleep-off settings (`screen_off_timeout=2147483647`,
+   `stay_on_while_plugged_in=7`, `sleep_timeout=-1`,
+   `screensaver_activate_on_sleep=0`).
+6. Installs optional apps listed in `apps.txt` when their APKs exist in
+   `vendor/apps/` or the folder passed with `-AppsDir` / `--apps-dir`; missing
+   APKs are skipped with a warning. Jio Installer may show a one-time **ALLOW**
+   prompt on the TV when it installs an APK.
+7. Reboots once, waits for ADB, then runs `verify` and writes
+   `.state/backups/<unit>/verify.txt` plus screenshots. Use `-NoReboot` /
+   `--no-reboot` only if the user wants to reboot later, then run `verify`.
+
+Checkpoint: `next` shows `CLEAN_HOME=yes`, the box lands on CleanYourTV after the
+reboot, and `verify` reports `0 fail` (or the failures are explained to the user
+with the report path). Report model/build only — never print the Wi-Fi SSID,
+serials, MACs or LAN addresses.
 
 ### 6. Cleanup (`NEXT_ACTION=done`)
 
@@ -395,6 +447,8 @@ Always re-run `next` first and read the state. Then:
 | `ADB_PORT=open`, `ADB_DEVICE=no/offline` | `unlock --wait-only` (connect first; the dialog only appears after that) |
 | `ADB_DEVICE=offline` | `adb kill-server`, then `unlock --wait-only` |
 | `CLEAN_HOME=no` after clean | re-run `clean`, then reboot the box |
+| `verify` reports a failure | read `.state/backups/<unit>/verify.txt`; re-run `verify`, or `restore` to roll back the box |
+| optional app skipped | APK not in `vendor/apps/` (see `apps.txt`); add it or pass `-AppsDir` / `--apps-dir` |
 | `9007 Invalid parameter value` | stale bad task; `unlock --queue` clears it — do not add parameters |
 | two devices listed | `adb disconnect <old-ip>:5555` |
 | OTA brought ads back | re-run `clean` |
@@ -424,10 +478,16 @@ Get-Content "$G\tls\pass_front.log" -Tail 40 -Wait
 Linux / macOS: `bash scripts/stb.sh restore 192.168.10.2:5555` (box) and `sudo bash scripts/stb.sh cleanup` (laptop)
 Windows: `.\windows\stb.ps1 restore` and `.\windows\stb.ps1 cleanup`
 
-The restore puts the stock launcher back, re-enables every package, clears the
-accessibility and screensaver overrides, and unfreezes OTA. CleanYourTV stays
-installed; remove it with `adb uninstall com.gathin.tvhome`. It leaves Developer
-Options and ADB enabled; to turn them off too run
+`restore` runs the per-unit rollback from `.state/backups/<unit>/` when present:
+it restores the backed-up stock launcher APK, reinstalls/re-enables every
+`core`, `ott` and `disable` package, restores the saved CleanYourTV config and
+wallpapers, and puts the captured Android settings (OTA, Private DNS, sleep,
+accessibility, screensaver, setup flags) back. Optional apps installed by clean
+are removed unless `--keep-apps` / `-KeepApps` is passed. Without a backup it
+falls back to reinstalling the manifest packages and clearing the clean
+settings. CleanYourTV stays installed; remove it with
+`adb uninstall com.gathin.tvhome`. Restore leaves Developer Options and ADB
+enabled; to turn them off too run
 `adb -s 192.168.10.2:5555 shell 'settings put global adb_enabled 0; settings put global development_settings_enabled 0'`.
 A factory reset also undoes everything but wipes apps and logins.
 

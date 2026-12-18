@@ -1,0 +1,15 @@
+# Optional APKs installed by `clean` when present.
+#
+# The APKs are not committed to this repo. Put them in vendor/apps/ (ignored
+# by git) or pass -AppsDir <folder> / --apps-dir <folder> / set APPS_DIR=<folder>.
+#
+# Format (pipe-separated):
+#   apk | package | version | pm grant permissions (comma) | appops (op=allow, comma)
+#
+# Missing APKs are skipped with a warning; present APKs are installed with
+# `adb install -r` and verified by package name.
+
+cx-2.4.0.apk             | com.cxinventor.file.explorer       | 2.4.0 | android.permission.READ_EXTERNAL_STORAGE,android.permission.WRITE_EXTERNAL_STORAGE | MANAGE_EXTERNAL_STORAGE=allow,LEGACY_STORAGE=allow,REQUEST_INSTALL_PACKAGES=allow
+jio-installer-v1.0.0.apk | io.github.v0idspace.jioinstaller   | 1.0.0 | android.permission.READ_EXTERNAL_STORAGE,android.permission.WRITE_EXTERNAL_STORAGE,android.permission.READ_PHONE_STATE | REQUEST_INSTALL_PACKAGES=allow
+NetMirrorTV.apk          | app.netmirror.newtv               | 1.0   | |
+cobalt-arm.apk           | io.gh.reisxd.tizentube.cobalt     | 2.0.3 | |
