@@ -100,7 +100,8 @@ Jio STB Clean Home - Windows
                               the Docker images, opens the firewall on the
                               Ethernet port only, sets 192.168.10.1/24.
   .\windows\stb.ps1 start     Start GenieACS + the DHCP/DNS/TLS helper.
-  .\windows\stb.ps1 unlock    Queue the ADB task and wait for the box.
+  .\windows\stb.ps1 unlock    Queue the ADB task and wait for the box. On
+                              connect, make Developer Options + ADB persist.
   .\windows\stb.ps1 clean     Install CleanYourTV and disable ads/telemetry/OTA.
   .\windows\stb.ps1 restore   Put the stock launcher and packages back.
   .\windows\stb.ps1 connect   Connect ADB to the box over the LAN.
@@ -681,6 +682,29 @@ function Connect-Adb([string]$Address, [switch]$Prompt) {
     return $state
 }
 
+# Make Developer Options and ADB survive reboots without the local ACS. The
+# firmware resets adb_enabled on a clean boot unless both settings are stored
+# explicitly; persist.adb.tcp.port is rejected, so use Android Settings.
+function Enable-PersistentAdb([string]$Address) {
+    $failed = @()
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($key in @('development_settings_enabled', 'adb_enabled')) {
+            & $script:Adb -s $Address shell "settings put global $key 1" 2>$null | Out-Null
+            $value = ((& $script:Adb -s $Address shell "settings get global $key" 2>$null) -join '').Trim()
+            if ($value -ne '1') { $failed += $key }
+        }
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($failed.Count -gt 0) {
+        Stop-WithError "Could not set persistent ADB ($($failed -join ', ')). ADB may not survive a reboot."
+    }
+    Write-Ok 'Developer Options + ADB enabled and set to survive reboots'
+}
+
 # ---------------------------------------------------------------------------
 # GenieACS tasks
 # ---------------------------------------------------------------------------
@@ -1002,6 +1026,7 @@ function Invoke-Unlock {
     $model = ((& $script:Adb -s $target shell getprop ro.product.model) -join '').Trim()
     $build = ((& $script:Adb -s $target shell getprop ro.build.display.id) -join '').Trim()
     Write-Ok "ADB connected: $model ($build)"
+    Enable-PersistentAdb $target
     Clear-UnlockQueued
 
     Write-Host ''
@@ -1014,6 +1039,7 @@ function Invoke-Clean {
     $address = Get-BoxAddress
 
     Connect-Adb $address -Prompt | Out-Null
+    Enable-PersistentAdb $address
 
     if (-not (Test-Path $LauncherApk)) {
         Stop-WithError "Launcher APK missing at: $LauncherApk"

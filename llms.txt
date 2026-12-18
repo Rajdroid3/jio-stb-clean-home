@@ -30,3 +30,6 @@ colima, networksetup and the application firewall.
 
 Tested: JMSC200A (firmware 25.1.23) and JMSD200A (25.1.9). JMSK200A untested.
 JHS and other families are unsupported — stop and say so.
+
+The unlock step also sets `development_settings_enabled=1` and `adb_enabled=1`,
+so Developer Options and ADB persist across reboots without the local server.

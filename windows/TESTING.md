@@ -92,10 +92,13 @@ It clears stale tasks, queues **only** `USBDebugging`, restarts `genieacs`, then
 asks for a **second cold boot**. Use the remote to accept
 `Allow USB debugging?` → tick **Always allow**.
 
-- [ ] **Checkpoint:** `adb devices` shows `192.168.10.2:5555  device`.
+Once connected, it sets `development_settings_enabled=1` and `adb_enabled=1` so
+Developer Options and ADB persist across reboots without the local ACS.
 
-> On `JMSD200A` ADB does not survive a reboot without the ACS. That is expected
-> and does not affect the clean home.
+- [ ] **Checkpoint:** `adb devices` shows `192.168.10.2:5555  device`.
+- [ ] **Checkpoint:** `Developer Options + ADB enabled and set to survive reboots`.
+- [ ] **Checkpoint:** after a reboot without the local server,
+      `adb -s 192.168.10.2:5555 shell settings get global adb_enabled` prints `1`.
 
 ### 5. Clean the box
 
@@ -144,7 +147,8 @@ For each box:
 - model and firmware string
 - `doctor-before.txt` / `doctor-after.txt`
 - which checkpoint stopped, with the exact line
-- whether ADB was reachable after the final reboot (model-specific)
+- whether Developer Options + ADB were still enabled after the final reboot
+  (`development_settings_enabled=1`, `adb_enabled=1`)
 
 Do **not** include serial numbers, MAC addresses, device IDs or Wi-Fi passwords
 in a report.

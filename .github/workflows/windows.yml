@@ -42,6 +42,18 @@ jobs:
           }
           'parse: OK'
 
+      - name: Persistent ADB step
+        shell: pwsh
+        run: |
+          $src = Get-Content (Resolve-Path 'windows/stb.ps1') -Raw
+          foreach ($needle in @('Enable-PersistentAdb', 'development_settings_enabled', 'adb_enabled')) {
+            if ($src -notmatch [regex]::Escape($needle)) {
+              Write-Error "windows/stb.ps1 is missing $needle"
+              exit 1
+            }
+          }
+          'persistent adb: present'
+
       - name: Read the shared package manifest
         shell: pwsh
         run: |

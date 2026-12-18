@@ -42,6 +42,9 @@ for p in $PKGS; do
   box_shell "$TARGET" "am force-stop $p" >/dev/null 2>&1 || true
 done
 box_shell "$TARGET" 'settings put global ota_disable_automatic_update 1' >/dev/null 2>&1 || true
+enable_persistent_adb "$TARGET" \
+  || die "Could not store persistent Developer Options/ADB settings. Re-run: bash scripts/stb.sh clean $TARGET"
+ok "Developer Options + ADB enabled and set to survive reboots"
 
 ok "Disabled $n package(s); automatic OTA updates off"
 if [ "$STRICT" -eq 1 ]; then

@@ -216,6 +216,8 @@ Say one action at a time. Wait for confirmation before continuing.
   `com.jio.stb.remotediagnose`, `com.jio.stb.bot`, `com.jio.screensaver`,
   `com.jio.httpupdate`, `com.jio.usbupdate`.
 - `ota_disable_automatic_update=1`.
+- Developer Options and ADB persist across reboots (`development_settings_enabled=1`
+  and `adb_enabled=1`), verified without the local ACS running.
 - JioTV+, Live TV, Netflix, Prime Video, Hotstar, Sun NXT, the remote, casting
   and Settings still open.
 - The laptop's networking is restored and the cable is back on the router.
@@ -323,6 +325,12 @@ state, the box just needs its cold boot; run the wait form, do not re-queue.
 Checkpoint: `next` shows `ADB_DEVICE=device` and a `MODEL`. If the TV shows
 *Allow USB debugging?*, the user ticks **Always allow**.
 
+Once ADB is attached, `unlock` reads the model and build, then sets
+`development_settings_enabled=1` and `adb_enabled=1` in Android's global
+settings so Developer Options and ADB survive reboots without the local ACS.
+Expect `Developer Options + ADB enabled and set to survive reboots` before the
+command finishes.
+
 Why it is split: the box's connection-request port is closed and its periodic
 Inform is 24 h, so a boot is the only reliable trigger. Queueing and booting must
 be separate, and the wait must not block before the user knows what to do.
@@ -333,7 +341,8 @@ Linux / macOS: `bash scripts/stb.sh clean 192.168.10.2:5555`
 Windows: `.\windows\stb.ps1 clean`
 
 Installs CleanYourTV, makes it home, removes the stock launcher for user 0,
-disables the ad/telemetry/OTA packages, freezes automatic updates.
+disables the ad/telemetry/OTA packages, freezes automatic updates, and
+re-applies the persistent Developer Options/ADB settings from the unlock step.
 
 Checkpoint: `next` shows `CLEAN_HOME=yes`. Reboot the box once; it must land on
 CleanYourTV, and every app must still open.
@@ -355,8 +364,8 @@ Then tell the user to move the cable back to the router.
 
 | Model | Notes |
 |---|---|
-| `JMSC200A` | Tested, firmware `25.1.23`. Clean result is persistent. ADB works while the ACS is reachable at boot. |
-| `JMSD200A` | Tested, firmware `25.1.9`. Same result, but **ADB does not survive a boot without the ACS**. Re-run the cable procedure to get it back. Also rejects `Device.JioSTB.FOTA.*` and `Device.JioSTB.USB.DebugValidityDate` with `9007`; queue only `USBDebugging`. |
+| `JMSC200A` | Tested, firmware `25.1.23`. Clean result is persistent; Developer Options + ADB (`development_settings_enabled=1`, `adb_enabled=1`) persist across reboots without the ACS. |
+| `JMSD200A` | Tested, firmware `25.1.9`. Same result; persistent Developer Options + ADB verified across reboots without the ACS. Also rejects `Device.JioSTB.FOTA.*` and `Device.JioSTB.USB.DebugValidityDate` with `9007`; queue only `USBDebugging`. |
 | `JMSK200A` | Listed as supported upstream, **not tested**. Expect the `JMSC200A` path. |
 | JHS / other families | Different certificate chain. **Stop** and tell the user it is unsupported. |
 
@@ -417,8 +426,10 @@ Windows: `.\windows\stb.ps1 restore` and `.\windows\stb.ps1 cleanup`
 
 The restore puts the stock launcher back, re-enables every package, clears the
 accessibility and screensaver overrides, and unfreezes OTA. CleanYourTV stays
-installed; remove it with `adb uninstall com.gathin.tvhome`. A factory reset also
-undoes everything but wipes apps and logins.
+installed; remove it with `adb uninstall com.gathin.tvhome`. It leaves Developer
+Options and ADB enabled; to turn them off too run
+`adb -s 192.168.10.2:5555 shell 'settings put global adb_enabled 0; settings put global development_settings_enabled 0'`.
+A factory reset also undoes everything but wipes apps and logins.
 
 ---
 

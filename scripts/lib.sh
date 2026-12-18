@@ -276,6 +276,22 @@ box_shell() {
   adb -s "$target" shell "$@"
 }
 
+# Make Developer Options and ADB survive reboots without the local ACS. The
+# firmware resets adb_enabled on a clean boot unless both settings are stored
+# explicitly; persist.adb.tcp.port is rejected, so use Android Settings.
+enable_persistent_adb() {
+  local target="$1" key value failed=0
+  for key in development_settings_enabled adb_enabled; do
+    box_shell "$target" "settings put global $key 1" >/dev/null 2>&1 || true
+    value="$(box_shell "$target" "settings get global $key" 2>/dev/null | tr -d '\r' | tail -1 || true)"
+    if [ "$value" != "1" ]; then
+      warn "Could not set $key=1 (got '${value:-empty}'); ADB may not survive a reboot"
+      failed=1
+    fi
+  done
+  [ "$failed" -eq 0 ]
+}
+
 # True when a TCP port accepts a connection. macOS nc wants -G (seconds) for
 # the connect timeout; Linux nc uses -w. Neither platform has GNU timeout.
 port_open() {

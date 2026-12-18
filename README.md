@@ -164,19 +164,20 @@ the same commands it runs, so you can follow along or take over at any point.
 
 ## Is my box supported?
 
-| Model | Android | Firmware tested | Clean home + ads off | ADB after a reboot |
+| Model | Android | Firmware tested | Clean home + ads off | Developer Options + ADB after a reboot |
 |---|---|---|---|---|
-| `JMSC200A` | 11 | `25.1.23` | ✅ | Works while the local server is reachable at boot |
-| `JMSD200A` | 11 | `25.1.9`  | ✅ | Drops if the box boots without it — redo the cable |
+| `JMSC200A` | 11 | `25.1.23` | ✅ | ✅ persists across reboots |
+| `JMSD200A` | 11 | `25.1.9`  | ✅ | ✅ persists across reboots |
 | `JMSK200A` | 11 | not tested | likely works | likely the same as `JMSC200A` |
 | JHS / other families | — | — | ❌ unsupported | different certificate chain |
 
 Check yours before you start: **Settings → About**, or the label on the bottom.
 The firmware string looks like `JioSTB-<MODEL>-<version>`.
 
-The ad-free result is stored **on the box** and survives reboots. ADB is the only
-part tied to the laptop — it is a maintenance channel, not something the box needs
-to stay clean.
+The ad-free result is stored **on the box** and survives reboots. The unlock
+step also enables Developer Options and ADB through Android's global settings
+(`development_settings_enabled=1` and `adb_enabled=1`), so both persist across
+reboots without the laptop — verified on both tested models.
 
 > Tried it on another model? Please
 > [open a model report](https://github.com/Shubham-Valesha/jio-stb-clean-home/issues/new?template=model-report.md)
@@ -486,7 +487,12 @@ bash scripts/stb.sh unlock
 It clears the task queue, queues **one** task (`USBDebugging=true`), restarts the
 server, then asks you to **power-cycle the box again**. Do that.
 
-**Checkpoint:** it prints `ADB connected: <MODEL> (<FIRMWARE>)`.
+Once ADB connects, it also stores `development_settings_enabled=1` and
+`adb_enabled=1` on the box, so Developer Options and ADB survive reboots without
+the laptop.
+
+**Checkpoint:** it prints `ADB connected: <MODEL> (<FIRMWARE>)` and
+`Developer Options + ADB enabled and set to survive reboots`.
 
 If the TV shows **"Allow USB debugging?"**, tick **Always allow** and press
 **Allow** with the remote.
@@ -565,7 +571,8 @@ com.jio.httpupdate
 com.jio.usbupdate
 ```
 
-Plus `settings put global ota_disable_automatic_update 1`.
+Plus `settings put global ota_disable_automatic_update 1`. The clean step also
+re-applies the persistent Developer Options/ADB settings from step 4.
 
 `--strict` also disables `com.jio.store`, `com.jio.media.jionewsstb`,
 `com.jio.jiocloudpc`, `com.jiostb.jiogames`, `com.aksys.jiogamepad`.
@@ -582,6 +589,8 @@ adb -s $T shell 'cmd package resolve-activity --brief -a android.intent.action.M
 # must be com.gathin.tvhome/.MainActivity
 
 adb -s $T shell 'settings get global ota_disable_automatic_update'   # 1
+adb -s $T shell 'settings get global development_settings_enabled'   # 1
+adb -s $T shell 'settings get global adb_enabled'                    # 1
 adb -s $T shell 'pm list packages -d' | wc -l                        # count
 ```
 
@@ -637,6 +646,7 @@ bash scripts/stb.sh doctor      # Linux / macOS
 | `unlock-adb.sh` says no box checked in | the box never Informed | boot it while the server is running |
 | ADB port is open but no device is attached | this PC has no adb transport, so the TV dialog cannot appear | `bash scripts/stb.sh unlock --wait-only` (Windows: `.\windows\stb.ps1 unlock -WaitOnly`) |
 | ADB port never opens | task missed the boot | re-run `unlock-adb.sh`, power-cycle |
+| Developer Options or ADB off after reboot | settings were not stored | re-run `unlock` (or `clean`); it sets `development_settings_enabled` and `adb_enabled` to `1` |
 | `adb` says `unauthorized` | dialog not accepted | wake the TV, accept "Always allow" |
 | `adb` says `offline` | stale transport | `adb kill-server && adb connect 192.168.10.2:5555` |
 | `more than one device` | old Wi-Fi transport listed | `adb disconnect <old-ip>:5555` |
@@ -712,6 +722,12 @@ installed; remove it with:
 adb -s 192.168.10.2:5555 uninstall com.gathin.tvhome
 ```
 
+`restore` leaves Developer Options and ADB enabled. To turn them off too, run:
+
+```bash
+adb -s 192.168.10.2:5555 shell 'settings put global adb_enabled 0; settings put global development_settings_enabled 0'
+```
+
 ### Undo one package
 
 ```bash
@@ -762,15 +778,18 @@ No. Everything runs over ADB as the `shell` user. No `su`, no firmware changes.
 <summary><b>Does it survive a reboot?</b></summary>
 
 Yes. The launcher and the disabled packages are stored on the box and have been
-verified across reboots on both tested models. ADB is the exception on
-`JMSD200A`: it needs the cable again after a boot without the local server.
+verified across reboots on both tested models. The unlock step also enables
+Developer Options and ADB persistently (`development_settings_enabled=1` and
+`adb_enabled=1`), so both stay on after a reboot without the local server.
 
 </details>
 
 <details>
 <summary><b>Do I need the laptop after setup?</b></summary>
 
-No. Only if you want ADB back on `JMSD200A`, or want to change something later.
+No. The clean home, disabled packages, Developer Options and ADB all stay on
+the box. Plug the laptop in again only if you want to change something with
+ADB.
 
 </details>
 
@@ -787,10 +806,11 @@ Play Store. If you used `--strict`, re-enable it with
 <summary><b>Can I sideload my own APKs?</b></summary>
 
 Yes — over ADB. The cleanup installs the new launcher with `adb install`, so any
-APK installs the same way. Bring ADB back with the cable procedure, then:
+APK installs the same way. ADB stays on across reboots; on your home network,
+connect to the box's LAN address on port 5555, then:
 
 ```bash
-adb -s 192.168.10.2:5555 install -r your-app.apk
+adb -s <box-ip>:5555 install -r your-app.apk
 ```
 
 `adb install` works whether or not "install unknown apps" is enabled, because it

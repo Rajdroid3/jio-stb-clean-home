@@ -135,6 +135,9 @@ fi
 MODEL="$(box_shell "$TARGET" getprop ro.product.model 2>/dev/null | tr -d '\r')"
 BUILD="$(box_shell "$TARGET" getprop ro.build.display.id 2>/dev/null | tr -d '\r')"
 ok "ADB connected: $MODEL ($BUILD)"
+enable_persistent_adb "$TARGET" \
+  || die "Could not store persistent Developer Options/ADB settings. Re-run: bash scripts/stb.sh unlock --wait-only"
+ok "Developer Options + ADB enabled and set to survive reboots"
 clear_queued
 
 echo

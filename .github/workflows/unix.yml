@@ -106,6 +106,9 @@ jobs:
           set -e
           [ "$code" -eq 1 ]
 
+      - name: Persistent ADB settings
+        run: /bin/bash scripts/tests/persistent-adb-test.sh
+
       - name: Queued-task marker
         run: |
           # A queued ADB task must be visible to `next`, and a stale marker must
