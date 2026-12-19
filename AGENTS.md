@@ -443,9 +443,17 @@ The clean step does all of this itself, in order:
    `screensaver_activate_on_sleep=0`).
 6. Installs optional apps listed in `apps.txt` when their APKs exist in
    `vendor/apps/` or the folder passed with `-AppsDir` / `--apps-dir`; missing
-   APKs are skipped with a warning. Jio Installer may show a one-time **ALLOW**
-   prompt on the TV when it installs an APK.
-7. Reboots once, waits for ADB, then runs `verify` and writes
+   APKs are skipped with a warning.
+7. When Jio Installer is installed, launches it to auto-accept its local ADB
+   (`Always allow`) prompt and attempts to set it as the default APK installer
+   (if Android blocks auto-binding, tell the user to pick **Jio Installer ->
+   Always** on their first APK in Cx File Explorer).
+8. Hides every other launchable app from the CleanYourTV homescreen **without
+   uninstalling it** (via `dock_apps`, `fill_dock: false`, and `hidden_apps`
+   in `config.json`), keeping only Netflix, Cx File Explorer, NetMirrorTV,
+   TizenTube Cobalt and Settings visible on Home (Jio Installer stays installed
+   and accessible in the App library).
+9. Reboots once, waits for ADB, then runs `verify` and writes
    `.state/backups/<unit>/verify.txt` plus screenshots. Use `-NoReboot` /
    `--no-reboot` only if the user wants to reboot later, then run `verify`.
 

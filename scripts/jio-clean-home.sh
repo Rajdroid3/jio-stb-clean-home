@@ -48,6 +48,10 @@ bash "$HERE/jio-ads-off.sh" "$TARGET"
 echo
 install_optional_apps "$TARGET" "$BACKUP_DIR"
 echo
+setup_jio_installer "$TARGET"
+echo
+apply_clean_home_apps "$TARGET"
+echo
 
 if [ "$NO_REBOOT" -eq 1 ]; then
   warn "Skipped reboot (--no-reboot). Reboot the box, then run: bash scripts/stb.sh verify $TARGET"

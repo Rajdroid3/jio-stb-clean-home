@@ -296,6 +296,33 @@ if [ -f "$APPS_FILE" ]; then
   done < "$APPS_FILE"
 fi
 
+# Verify homescreen filtering and Jio Installer default APK handler (warn-only)
+cfg_dump="$(sh_out 'content read --uri content://com.gathin.tvhome.theme/config.json')"
+if ! printf '%s' "$cfg_dump" | grep -q '"hidden_apps"'; then
+  cfg_dump="$(sh_out 'cat /sdcard/Android/data/com.gathin.tvhome/files/config.json')"
+fi
+hidden_ok=0
+if printf '%s' "$cfg_dump" | grep -q '"hidden_apps"' && printf '%s' "$cfg_dump" | grep -q '"dock_apps"'; then
+  hidden_ok=1
+fi
+jio_inst_present=0
+if sh_out 'pm path io.github.v0idspace.jioinstaller' | grep -q '^package:'; then
+  jio_inst_present=1
+  if [ "$hidden_ok" -eq 1 ] && ! printf '%s' "$cfg_dump" | grep -q '"io\.github\.v0idspace\.jioinstaller"'; then
+    hidden_ok=0
+  fi
+fi
+result HOME_APPS_FILTERED "$hidden_ok" \
+  "$([ "$hidden_ok" = 1 ] && echo 'only kept apps pinned; others hidden' || echo 'hidden_apps/dock_apps missing in config.json')" 1
+
+if [ "$jio_inst_present" -eq 1 ]; then
+  apk_handler="$(sh_out 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' | tail -n 1)"
+  apk_ok=0
+  if printf '%s' "$apk_handler" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then apk_ok=1; fi
+  result JIO_INSTALLER_DEFAULT_APK "$apk_ok" \
+    "$([ "$apk_ok" = 1 ] && echo "$apk_handler" || echo "current: $apk_handler (pick Jio Installer -> Always on first APK)")" 1
+fi
+
 # Screenshots: home, tile menu attempt, settings
 save_shot() {
   local local_path="$1" remote='/sdcard/jio-stb-verify.png'

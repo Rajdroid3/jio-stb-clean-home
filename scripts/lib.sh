@@ -166,7 +166,7 @@ backup_box() {
   dir="$BACKUP_ROOT/$unit"
   if [ -f "$dir/rollback.sh" ] && [ "${FORCE_BACKUP:-0}" != "1" ]; then
     if box_shell "$target" 'pm path com.gathin.tvhome' 2>/dev/null | grep -q '^package:'; then
-      write_rollback_scripts "$dir" "$unit"
+      make_rollback_files "$dir" "$unit"
       ok "Using existing backup: .state/backups/$unit"
       return 0
     fi
@@ -670,6 +670,211 @@ own_state_for_user() {
   [ -n "$user" ] && [ "$user" != "root" ] || return 0
   [ -d "$STATE_DIR" ] || return 0
   chown -R "$user" "$STATE_DIR" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Post-clean homescreen filtering and Jio Installer setup
+# ---------------------------------------------------------------------------
+
+HOME_KEEP_APPS=(
+  com.netflix.ninja
+  com.cxinventor.file.explorer
+  app.netmirror.newtv
+  io.gh.reisxd.tizentube.cobalt
+  com.android.tv.settings
+)
+
+# Hide every launchable app from CleanYourTV's homescreen (without uninstalling
+# anything) except HOME_KEEP_APPS. Uses CleanYourTV's ThemeProvider config.json.
+apply_clean_home_apps() {
+  local target="$1" py tmp_cfg pkg row keep_csv="" hidden_csv="" dock_csv=""
+  py="$(py_bin)"
+  for pkg in "${HOME_KEEP_APPS[@]}"; do
+    keep_csv="${keep_csv:+$keep_csv,}$pkg"
+    if box_shell "$target" "pm path $pkg" 2>/dev/null | grep -q '^package:'; then
+      dock_csv="${dock_csv:+$dock_csv,}$pkg"
+    fi
+  done
+
+  hidden_csv="$({
+    box_shell "$target" 'cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER' 2>/dev/null || true
+    box_shell "$target" 'cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER' 2>/dev/null || true
+    if box_shell "$target" 'pm path io.github.v0idspace.jioinstaller' 2>/dev/null | grep -q '^package:'; then
+      printf 'io.github.v0idspace.jioinstaller/.LauncherAlias\n'
+    fi
+  } | tr -d '\r' | sed -n 's|^[[:space:]]*\([A-Za-z0-9._]*\)/.*|\1|p' | sort -u | while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$row" = "com.gathin.tvhome" ] && continue
+    case ",$keep_csv," in
+      *",$row,"*) continue ;;
+    esac
+    printf '%s\n' "$row"
+  done | paste -sd, -)"
+
+  tmp_cfg="$(mktemp)"
+  "$py" - "$LAUNCHER_CONFIG" "$tmp_cfg" "$dock_csv" "$hidden_csv" <<'PY'
+import json, sys
+src, dst, dock_raw, hidden_raw = sys.argv[1:5]
+try:
+    with open(src, encoding="utf-8") as f:
+        cfg = json.load(f)
+except Exception:
+    cfg = {}
+cfg["app_library"] = True
+cfg["tile_menu"] = True
+cfg["fill_dock"] = False
+cfg["dock_apps"] = [x for x in dock_raw.split(",") if x]
+cfg["hidden_apps"] = [x for x in hidden_raw.split(",") if x]
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PY
+
+  info "Hiding extra homescreen apps (keeping pinned apps, nothing uninstalled)"
+  adb -s "$target" push "$tmp_cfg" /sdcard/jio-stb-config.json >/dev/null 2>&1 || true
+  rm -f "$tmp_cfg"
+  box_shell "$target" 'content write --uri content://com.gathin.tvhome.theme/config.json < /sdcard/jio-stb-config.json' >/dev/null 2>&1 || true
+  box_shell "$target" 'rm -f /sdcard/jio-stb-config.json' >/dev/null 2>&1 || true
+  box_shell "$target" 'am force-stop com.gathin.tvhome' >/dev/null 2>&1 || true
+  box_shell "$target" 'am start -W -n com.gathin.tvhome/.MainActivity' >/dev/null 2>&1 || true
+  ok "Homescreen keeps: ${dock_csv//,/, }"
+}
+
+_ui_tap_match() {
+  local target="$1" mode="$2" py tmp_xml coords
+  py="$(py_bin)"
+  tmp_xml="$(mktemp)"
+  box_shell "$target" 'uiautomator dump /sdcard/jio-stb-ui.xml' >/dev/null 2>&1 || true
+  if ! adb -s "$target" pull /sdcard/jio-stb-ui.xml "$tmp_xml" >/dev/null 2>&1; then
+    box_shell "$target" 'rm -f /sdcard/jio-stb-ui.xml' >/dev/null 2>&1 || true
+    rm -f "$tmp_xml"
+    return 1
+  fi
+  box_shell "$target" 'rm -f /sdcard/jio-stb-ui.xml' >/dev/null 2>&1 || true
+  coords="$("$py" - "$tmp_xml" "$mode" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+path, mode = sys.argv[1:3]
+try:
+    root = ET.parse(path).getroot()
+except Exception:
+    sys.exit(1)
+nodes = list(root.iter("node"))
+def center(n):
+    m = re.match(r"^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$", n.attrib.get("bounds", ""))
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return f"{(x1 + x2) // 2} {(y1 + y2) // 2}"
+all_txt = " ".join(f"{n.attrib.get('text','')} {n.attrib.get('content-desc','')}" for n in nodes)
+if mode == "connected":
+    if re.search(r"\bConnected\b", all_txt, re.I) and not re.search(r"Allow USB debugging", all_txt, re.I):
+        print("CONNECTED")
+    sys.exit(0)
+if mode == "always_allow_cb":
+    for n in nodes:
+        t = f"{n.attrib.get('text','')} {n.attrib.get('content-desc','')}"
+        if re.search(r"Always allow", t, re.I) and n.attrib.get("checked") != "true":
+            c = center(n)
+            if c:
+                print(c)
+                sys.exit(0)
+    sys.exit(1)
+if mode == "allow_btn":
+    for n in nodes:
+        if n.attrib.get("clickable") == "true" and re.match(r"^(allow|ok)$", n.attrib.get("text", ""), re.I):
+            c = center(n)
+            if c:
+                print(c)
+                sys.exit(0)
+    sys.exit(1)
+if mode == "jio_installer_item":
+    for n in nodes:
+        if re.search(r"Jio\s*Installer", n.attrib.get("text", ""), re.I):
+            c = center(n)
+            if c:
+                print(c)
+                sys.exit(0)
+    sys.exit(1)
+if mode == "always_btn":
+    for n in nodes:
+        if n.attrib.get("clickable") == "true" and re.match(r"^always$", n.attrib.get("text", ""), re.I):
+            c = center(n)
+            if c:
+                print(c)
+                sys.exit(0)
+    sys.exit(1)
+PY
+)"
+  rm -f "$tmp_xml"
+  [ -n "$coords" ] || return 1
+  if [ "$coords" = "CONNECTED" ]; then
+    printf 'CONNECTED\n'
+    return 0
+  fi
+  box_shell "$target" "input tap $coords" >/dev/null 2>&1 || true
+  return 0
+}
+
+# Launch Jio Installer, accept its local ADB prompt ("Always allow"), and set
+# it as the default APK installer when Android exposes the chooser.
+setup_jio_installer() {
+  local target="$1" i authorized=0 connected=0 resolved picked=0
+  if ! box_shell "$target" 'pm path io.github.v0idspace.jioinstaller' 2>/dev/null | grep -q '^package:'; then
+    return 0
+  fi
+
+  info "Enabling Jio Installer (local ADB authorization)"
+  box_shell "$target" 'am start -W -n io.github.v0idspace.jioinstaller/.ui.StatusActivity' >/dev/null 2>&1 || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 2
+    if [ "$(_ui_tap_match "$target" connected || true)" = "CONNECTED" ]; then
+      connected=1
+      break
+    fi
+    _ui_tap_match "$target" always_allow_cb >/dev/null 2>&1 || true
+    if _ui_tap_match "$target" allow_btn >/dev/null 2>&1; then
+      authorized=1
+      sleep 2
+    fi
+  done
+  if [ "$connected" -eq 1 ]; then
+    ok "Jio Installer enabled and connected to local ADB"
+  elif [ "$authorized" -eq 1 ]; then
+    ok "Jio Installer ADB prompt accepted (check status on first APK install)"
+  else
+    warn "Could not auto-accept Jio Installer's USB debugging prompt; open Jio Installer once on the TV, tick 'Always allow' and press Allow."
+  fi
+
+  info "Setting Jio Installer as default APK installer"
+  resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  if printf '%s' "$resolved" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then
+    ok "Jio Installer is already the default APK installer"
+  else
+    box_shell "$target" 'am start -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' >/dev/null 2>&1 || true
+    for i in 1 2 3 4 5 6; do
+      sleep 1
+      if _ui_tap_match "$target" jio_installer_item >/dev/null 2>&1; then
+        sleep 1
+        if _ui_tap_match "$target" always_btn >/dev/null 2>&1; then
+          picked=1
+          break
+        fi
+      elif _ui_tap_match "$target" always_btn >/dev/null 2>&1; then
+        picked=1
+        break
+      fi
+    done
+    sleep 1
+    resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+    if printf '%s' "$resolved" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then
+      ok "Jio Installer set as default APK installer"
+    elif [ "$picked" -eq 1 ]; then
+      ok "Selected Jio Installer as default (confirm once on first APK if prompted)"
+    else
+      warn "Android did not auto-bind the APK handler; on your first APK in Cx File Explorer, pick 'Jio Installer' -> 'Always'."
+    fi
+  fi
+  box_shell "$target" 'am start -W -a android.intent.action.MAIN -c android.intent.category.HOME' >/dev/null 2>&1 || true
 }
 
 if is_macos; then

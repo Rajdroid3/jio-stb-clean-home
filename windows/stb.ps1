@@ -1568,6 +1568,24 @@ function Invoke-BoxVerification([string]$Address) {
         Add-Result ("APP_" + ($app.Package -replace '[^A-Za-z0-9]', '_')) $present $(if ($present) { $app.Version } else { 'not installed' })
     }
 
+    $cfgDump = (Invoke-BoxShell $Address 'content read --uri content://com.gathin.tvhome.theme/config.json') -join "`n"
+    if ($cfgDump -notmatch 'hidden_apps') {
+        $cfgDump = (Invoke-BoxShell $Address 'cat /sdcard/Android/data/com.gathin.tvhome/files/config.json') -join "`n"
+    }
+    $hiddenOk = ($cfgDump -match '"hidden_apps"') -and ($cfgDump -match '"dock_apps"')
+    $jioInstalled = ((Invoke-BoxShell $Address 'pm path io.github.v0idspace.jioinstaller') -join "`n") -match 'package:'
+    if ($hiddenOk -and $jioInstalled) {
+        $hiddenOk = ($cfgDump -match '"io\.github\.v0idspace\.jioinstaller"')
+    }
+    Add-Result 'HOME_APPS_FILTERED' $hiddenOk $(if ($hiddenOk) { 'only kept apps pinned; others hidden' } else { 'hidden_apps/dock_apps missing in config.json' }) -WarnOnly
+
+    if ($jioInstalled) {
+        $apkHandler = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive') | Select-Object -Last 1)
+        if ($null -eq $apkHandler) { $apkHandler = '' }
+        $apkHandler = ([string]$apkHandler).Trim()
+        Add-Result 'JIO_INSTALLER_DEFAULT_APK' ($apkHandler -match '^io\.github\.v0idspace\.jioinstaller/') $(if ($apkHandler -match '^io\.github\.v0idspace\.jioinstaller/') { $apkHandler } else { "current: $apkHandler (pick Jio Installer -> Always on first APK)" }) -WarnOnly
+    }
+
     # Screenshots: home, tile menu attempt, settings.
     Invoke-BoxShell $Address 'input keyevent KEYCODE_WAKEUP' | Out-Null
     Invoke-BoxShell $Address 'wm dismiss-keyguard' | Out-Null
@@ -1791,6 +1809,209 @@ function Invoke-Unlock {
     Write-Host "Next:  .\windows\stb.ps1 clean"
 }
 
+function Set-CleanHomeApps([string]$Address) {
+    $homeKeepApps = @(
+        'com.netflix.ninja',
+        'com.cxinventor.file.explorer',
+        'app.netmirror.newtv',
+        'io.gh.reisxd.tizentube.cobalt',
+        'com.android.tv.settings'
+    )
+    $dockApps = @($homeKeepApps | Where-Object {
+        ((Invoke-BoxShell $Address "pm path $_") -join "`n") -match 'package:'
+    })
+
+    $launchable = @()
+    foreach ($cat in @('android.intent.category.LEANBACK_LAUNCHER', 'android.intent.category.LAUNCHER')) {
+        $rows = @(Invoke-BoxShell $Address "cmd package query-activities --brief -a android.intent.action.MAIN -c $cat")
+        foreach ($row in $rows) {
+            if ($row -match '^\s*([A-Za-z0-9._]+)/') {
+                $launchable += $matches[1]
+            }
+        }
+    }
+    $hiddenApps = @($launchable |
+        Where-Object { $_ -and $_ -ne 'com.gathin.tvhome' -and ($homeKeepApps -notcontains $_) } |
+        Sort-Object -Unique)
+
+    # Ensure Jio Installer stays installed but hidden from the homescreen even
+    # if a firmware reports its launcher alias differently.
+    if ((((Invoke-BoxShell $Address 'pm path io.github.v0idspace.jioinstaller') -join "`n") -match 'package:') -and ($hiddenApps -notcontains 'io.github.v0idspace.jioinstaller')) {
+        $hiddenApps = @($hiddenApps + 'io.github.v0idspace.jioinstaller' | Sort-Object -Unique)
+    }
+
+    $cfgObj = [ordered]@{}
+    if (Test-Path -LiteralPath $LauncherConfig) {
+        try {
+            $parsed = Get-Content -LiteralPath $LauncherConfig -Raw | ConvertFrom-Json
+            foreach ($prop in $parsed.PSObject.Properties) {
+                $cfgObj[$prop.Name] = $prop.Value
+            }
+        }
+        catch { }
+    }
+    $cfgObj['app_library'] = $true
+    $cfgObj['tile_menu'] = $true
+    $cfgObj['fill_dock'] = $false
+    $cfgObj['dock_apps'] = @($dockApps)
+    $cfgObj['hidden_apps'] = @($hiddenApps)
+
+    $tmpCfg = Join-Path ([System.IO.Path]::GetTempPath()) 'jio-stb-tvhome-config.json'
+    $cfgJson = ($cfgObj | ConvertTo-Json -Depth 6)
+    [System.IO.File]::WriteAllText($tmpCfg, $cfgJson, (New-Object System.Text.UTF8Encoding($false)))
+
+    Write-Step "Hiding extra homescreen apps (keeping $($dockApps.Count) pinned, nothing uninstalled)"
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Adb -s $Address push $tmpCfg /sdcard/jio-stb-config.json 2>$null | Out-Null
+        Invoke-BoxShell $Address 'content write --uri content://com.gathin.tvhome.theme/config.json < /sdcard/jio-stb-config.json' | Out-Null
+        Invoke-BoxShell $Address 'rm -f /sdcard/jio-stb-config.json' | Out-Null
+    }
+    finally {
+        $ErrorActionPreference = $previous
+        Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue
+    }
+    Invoke-BoxShell $Address 'am force-stop com.gathin.tvhome' | Out-Null
+    Invoke-BoxShell $Address 'am start -W -n com.gathin.tvhome/.MainActivity' | Out-Null
+    Write-Ok "Homescreen keeps: $($dockApps -join ', ') ($($hiddenApps.Count) hidden)"
+}
+
+function Get-UiDumpXml([string]$Address) {
+    $remote = '/sdcard/jio-stb-ui.xml'
+    $local = Join-Path ([System.IO.Path]::GetTempPath()) 'jio-stb-ui.xml'
+    Invoke-BoxShell $Address "uiautomator dump $remote" | Out-Null
+    $ok = Pull-RemoteFile $Address $remote $local
+    Invoke-BoxShell $Address "rm -f $remote" | Out-Null
+    if (-not $ok) { return $null }
+    try {
+        return [xml](Get-Content -LiteralPath $local -Raw)
+    }
+    catch {
+        return $null
+    }
+    finally {
+        Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-NodeCenter([System.Xml.XmlElement]$Node) {
+    if (-not $Node -or -not $Node.bounds) { return $null }
+    if ($Node.bounds -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+        return [pscustomobject]@{
+            X = [int](([int]$matches[1] + [int]$matches[3]) / 2)
+            Y = [int](([int]$matches[2] + [int]$matches[4]) / 2)
+        }
+    }
+    return $null
+}
+
+function Tap-UiNode([string]$Address, [System.Xml.XmlElement]$Node) {
+    $pt = Get-NodeCenter $Node
+    if (-not $pt) { return $false }
+    Invoke-BoxShell $Address "input tap $($pt.X) $($pt.Y)" | Out-Null
+    return $true
+}
+
+function Enable-JioInstaller([string]$Address) {
+    $installed = ((Invoke-BoxShell $Address 'pm path io.github.v0idspace.jioinstaller') -join "`n") -match 'package:'
+    if (-not $installed) { return }
+
+    Write-Step 'Enabling Jio Installer (local ADB authorization)'
+    Invoke-BoxShell $Address 'am start -W -n io.github.v0idspace.jioinstaller/.ui.StatusActivity' | Out-Null
+    $authorized = $false
+    $connected = $false
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Seconds 2
+        $xml = Get-UiDumpXml $Address
+        if (-not $xml) { continue }
+        $nodes = @($xml.SelectNodes('//node'))
+        $allText = ($nodes | ForEach-Object { "$($_.text) $($_.GetAttribute('content-desc'))" }) -join ' '
+        if ($allText -match '(?i)\bConnected\b' -and $allText -notmatch '(?i)Allow USB debugging') {
+            $connected = $true
+            break
+        }
+        $alwaysNode = $nodes | Where-Object {
+            ($_.text -match '(?i)Always allow') -or ($_.GetAttribute('content-desc') -match '(?i)Always allow')
+        } | Select-Object -First 1
+        $allowNode = $nodes | Where-Object {
+            ($_.GetAttribute('clickable') -eq 'true') -and ($_.text -match '(?i)^(allow|ok)$')
+        } | Select-Object -First 1
+        if ($alwaysNode -and $alwaysNode.GetAttribute('checked') -ne 'true') {
+            Tap-UiNode $Address $alwaysNode | Out-Null
+            Start-Sleep -Milliseconds 500
+        }
+        if ($allowNode) {
+            Tap-UiNode $Address $allowNode | Out-Null
+            $authorized = $true
+            Start-Sleep -Seconds 2
+        }
+    }
+    if ($connected) {
+        Write-Ok 'Jio Installer enabled and connected to local ADB'
+    }
+    elseif ($authorized) {
+        Write-Ok 'Jio Installer ADB prompt accepted (check status on first APK install)'
+    }
+    else {
+        Write-Note "Could not auto-accept Jio Installer's USB debugging prompt; open Jio Installer once on the TV, tick 'Always allow' and press Allow."
+    }
+
+    Write-Step 'Setting Jio Installer as default APK installer'
+    $resolveCmd = 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive'
+    $resolved = ((Invoke-BoxShell $Address $resolveCmd) | Select-Object -Last 1)
+    if ($resolved -match '^io\.github\.v0idspace\.jioinstaller/') {
+        Write-Ok 'Jio Installer is already the default APK installer'
+    }
+    else {
+        Invoke-BoxShell $Address 'am start -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' | Out-Null
+        $picked = $false
+        for ($j = 0; $j -lt 6; $j++) {
+            Start-Sleep -Seconds 1
+            $xml = Get-UiDumpXml $Address
+            if (-not $xml) { continue }
+            $nodes = @($xml.SelectNodes('//node'))
+            $jioNode = $nodes | Where-Object { $_.text -match '(?i)Jio\s*Installer' } | Select-Object -First 1
+            $alwaysBtn = $nodes | Where-Object {
+                ($_.GetAttribute('clickable') -eq 'true') -and ($_.text -match '(?i)^always$')
+            } | Select-Object -First 1
+            if ($jioNode) {
+                Tap-UiNode $Address $jioNode | Out-Null
+                Start-Sleep -Milliseconds 600
+                $xml2 = Get-UiDumpXml $Address
+                if ($xml2) {
+                    $alwaysBtn2 = @($xml2.SelectNodes('//node')) | Where-Object {
+                        ($_.GetAttribute('clickable') -eq 'true') -and ($_.text -match '(?i)^always$')
+                    } | Select-Object -First 1
+                    if ($alwaysBtn2) {
+                        Tap-UiNode $Address $alwaysBtn2 | Out-Null
+                        $picked = $true
+                        break
+                    }
+                }
+            }
+            elseif ($alwaysBtn) {
+                Tap-UiNode $Address $alwaysBtn | Out-Null
+                $picked = $true
+                break
+            }
+        }
+        Start-Sleep -Seconds 1
+        $resolvedAfter = ((Invoke-BoxShell $Address $resolveCmd) | Select-Object -Last 1)
+        if ($resolvedAfter -match '^io\.github\.v0idspace\.jioinstaller/') {
+            Write-Ok 'Jio Installer set as default APK installer'
+        }
+        elseif ($picked) {
+            Write-Ok 'Selected Jio Installer as default (confirm once on first APK if prompted)'
+        }
+        else {
+            Write-Note "Android did not auto-bind the APK handler; on your first APK in Cx File Explorer, pick 'Jio Installer' -> 'Always'."
+        }
+    }
+
+    Invoke-BoxShell $Address 'am start -W -a android.intent.action.MAIN -c android.intent.category.HOME' | Out-Null
+}
+
 function Invoke-Clean {
     Ensure-Adb
 
@@ -1940,6 +2161,8 @@ function Invoke-Clean {
     Write-Ok 'OTA frozen, AdGuard DNS set, inactivity sleep off, ADB persistent'
 
     Install-OptionalApps $address $backupDir
+    Enable-JioInstaller $address
+    Set-CleanHomeApps $address
 
     if ($NoReboot) {
         Write-Note 'Skipped reboot (-NoReboot). Reboot the box, then run: .\windows\stb.ps1 verify'
