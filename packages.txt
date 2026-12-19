@@ -51,12 +51,20 @@ core     com.android.app.jio.voiceassist
 core     com.jio.myhome.mediasharedmp
 core     com.jiostb.fti
 core     com.jiostb.inactivitytimer
+core     com.jio.jiocloudpc
+core     com.jio.stb.catv
+core     com.media.jio.sso.stb
+core     com.inn.nvengineer
 
 ott      com.amazon.amazonvideo.livingroom
 ott      in.startv.hotstar
 ott      com.jiotv.sonyliv
 ott      com.zee5.aosp
 ott      com.suntv.sunnxt
+ott      com.jio.media.jiotvplus
+ott      com.jio.media.jiobeats
+ott      com.jio.media.livetv
+ott      com.jio.myjiotv
 
 disable  com.rjil.jiostbsetting                   stock_settings
 

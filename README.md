@@ -610,7 +610,7 @@ reports `0 fail`.
 
 `packages.txt` is the single source; the groups are:
 
-**`core` — uninstalled for user 0 (34 packages)**
+**`core` — uninstalled for user 0 (38 packages)**
 
 ```
 com.iwedia.ui.rjio.launcher.reliance
@@ -647,9 +647,13 @@ com.android.app.jio.voiceassist
 com.jio.myhome.mediasharedmp
 com.jiostb.fti
 com.jiostb.inactivitytimer
+com.jio.jiocloudpc
+com.jio.stb.catv
+com.media.jio.sso.stb
+com.inn.nvengineer
 ```
 
-**`ott` — preinstalled OTT apps uninstalled for user 0 (5 packages; Netflix is kept)**
+**`ott` — preinstalled OTT apps uninstalled for user 0 (9 packages; Netflix is kept)**
 
 ```
 com.amazon.amazonvideo.livingroom
@@ -657,6 +661,10 @@ in.startv.hotstar
 com.jiotv.sonyliv
 com.zee5.aosp
 com.suntv.sunnxt
+com.jio.media.jiotvplus
+com.jio.media.jiobeats
+com.jio.media.livetv
+com.jio.myjiotv
 ```
 
 **`disable` — disabled for user 0, not uninstalled**
