@@ -445,9 +445,12 @@ The clean step does all of this itself, in order:
    `vendor/apps/` or the folder passed with `-AppsDir` / `--apps-dir`; missing
    APKs are skipped with a warning.
 7. When Jio Installer is installed, launches it to auto-accept its local ADB
-   (`Always allow`) prompt and attempts to set it as the default APK installer
-   (if Android blocks auto-binding, tell the user to pick **Jio Installer ->
-   Always** on their first APK in Cx File Explorer).
+   (`Always allow`) prompt, pushes a temp APK to
+   `/sdcard/Download/jio-installer-default.apk` and opens it in Cx File Explorer
+   to pick the **second `Package installer`** row (green icon) -> **`ALWAYS`**
+   (then presses Back and removes the temp APK), and sets Jio Installer as the
+   system-wide `content://` default APK installer (waiting 3 s before reboot
+   so Android flushes `package-restrictions.xml`).
 8. Hides every other launchable app from the CleanYourTV homescreen **without
    uninstalling it** (via `dock_apps`, `fill_dock: false`, and `hidden_apps`
    in `config.json`), keeping only Netflix, Cx File Explorer, NetMirrorTV,

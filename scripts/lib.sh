@@ -755,7 +755,7 @@ _ui_tap_match() {
     return 1
   fi
   box_shell "$target" 'rm -f /sdcard/jio-stb-ui.xml' >/dev/null 2>&1 || true
-  coords="$("$py" - "$tmp_xml" "$mode" <<'PY'
+  coords="$("$py" - "$tmp_xml" "$mode" "${3:-}" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 path, mode = sys.argv[1:3]
 try:
@@ -799,13 +799,35 @@ if mode == "jio_installer_item":
                 print(c)
                 sys.exit(0)
     sys.exit(1)
-if mode == "always_btn":
+if mode == "exact_text":
+    target_text = sys.argv[3] if len(sys.argv) > 3 else ""
     for n in nodes:
-        if n.attrib.get("clickable") == "true" and re.match(r"^always$", n.attrib.get("text", ""), re.I):
+        if n.attrib.get("text", "") == target_text:
             c = center(n)
             if c:
                 print(c)
                 sys.exit(0)
+    sys.exit(1)
+if mode == "second_pkg_installer":
+    matches = [n for n in nodes if n.attrib.get("text", "") == "Package installer"]
+    if len(matches) >= 2:
+        c = center(matches[1])
+        if c:
+            print(c)
+            sys.exit(0)
+    sys.exit(1)
+if mode == "cx_jio_open":
+    if re.search(r"io\.github\.v0idspace\.jioinstaller|Jio Installer", all_txt, re.I):
+        print("CONNECTED")
+    sys.exit(0)
+if mode == "always_btn":
+    for n in nodes:
+        if (n.attrib.get("clickable") == "true" and re.match(r"^always$", n.attrib.get("text", ""), re.I)) or n.attrib.get("resource-id") == "android:id/button1":
+            if re.match(r"^always$", n.attrib.get("text", ""), re.I):
+                c = center(n)
+                if c:
+                    print(c)
+                    sys.exit(0)
     sys.exit(1)
 PY
 )"
@@ -849,7 +871,43 @@ setup_jio_installer() {
     warn "Could not auto-accept Jio Installer's USB debugging prompt; open Jio Installer once on the TV, tick 'Always allow' and press Allow."
   fi
 
-  info "Setting Jio Installer as default APK installer"
+  info "Setting Jio Installer as default APK installer in Cx File Explorer"
+  local seed_apk cx_picked=0
+  seed_apk="$(apps_dir)/jio-installer-v1.0.0.apk"
+  if box_shell "$target" 'pm path com.cxinventor.file.explorer' 2>/dev/null | grep -q '^package:' && [ -f "$seed_apk" ]; then
+    adb -s "$target" push "$seed_apk" /sdcard/Download/jio-installer-default.apk >/dev/null 2>&1 || true
+    box_shell "$target" 'am force-stop com.cxinventor.file.explorer' >/dev/null 2>&1 || true
+    box_shell "$target" 'am start -W -n com.cxinventor.file.explorer/com.alphainventor.filemanager.activity.MainActivity' >/dev/null 2>&1 || true
+    sleep 2
+    if _ui_tap_match "$target" exact_text Downloads >/dev/null 2>&1; then
+      sleep 1
+    elif _ui_tap_match "$target" exact_text "Main storage" >/dev/null 2>&1; then
+      sleep 1
+      _ui_tap_match "$target" exact_text Download >/dev/null 2>&1 || true
+      sleep 1
+    fi
+    if _ui_tap_match "$target" exact_text jio-installer-default.apk >/dev/null 2>&1; then
+      sleep 1
+      if _ui_tap_match "$target" second_pkg_installer >/dev/null 2>&1; then
+        sleep 1
+        if _ui_tap_match "$target" always_btn >/dev/null 2>&1; then
+          cx_picked=1
+          sleep 1
+        fi
+      elif [ "$(_ui_tap_match "$target" cx_jio_open || true)" = "CONNECTED" ]; then
+        cx_picked=1
+      fi
+    fi
+    box_shell "$target" 'input keyevent KEYCODE_BACK' >/dev/null 2>&1 || true
+    box_shell "$target" 'rm -f /sdcard/Download/jio-installer-default.apk' >/dev/null 2>&1 || true
+    if [ "$cx_picked" -eq 1 ]; then
+      ok "Cx File Explorer APK default set to Jio Installer (Always)"
+    else
+      warn "Could not auto-select Jio Installer in Cx File Explorer; open any APK, pick the second 'Package installer' (green icon) and tap 'ALWAYS'."
+    fi
+  fi
+
+  info "Setting Jio Installer as system-wide default APK installer"
   # Use content:// (not file://): Android's package installer only matches
   # content://, so file:// falsely looks like Jio Installer is already default.
   resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
@@ -870,7 +928,8 @@ setup_jio_installer() {
         break
       fi
     done
-    sleep 1
+    # Allow Android time to flush package-restrictions.xml before rebooting.
+    sleep 3
     resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
     if printf '%s' "$resolved" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then
       ok "Jio Installer set as default APK installer"

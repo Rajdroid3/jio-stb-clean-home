@@ -1961,7 +1961,90 @@ function Enable-JioInstaller([string]$Address) {
         Write-Note "Could not auto-accept Jio Installer's USB debugging prompt; open Jio Installer once on the TV, tick 'Always allow' and press Allow."
     }
 
-    Write-Step 'Setting Jio Installer as default APK installer'
+    Write-Step 'Setting Jio Installer as default APK installer in Cx File Explorer'
+    $cxInstalled = ((Invoke-BoxShell $Address 'pm path com.cxinventor.file.explorer') -join "`n") -match 'package:'
+    $appsRoot = $AppsDir
+    if (-not $appsRoot) { $appsRoot = $env:APPS_DIR }
+    if (-not $appsRoot) { $appsRoot = Join-Path $RepoRoot 'vendor\apps' }
+    if (-not [System.IO.Path]::IsPathRooted($appsRoot)) { $appsRoot = Join-Path $RepoRoot $appsRoot }
+    $seedApk = Join-Path $appsRoot 'jio-installer-v1.0.0.apk'
+    if ($cxInstalled -and (Test-Path -LiteralPath $seedApk)) {
+        $remoteApk = '/sdcard/Download/jio-installer-default.apk'
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $script:Adb -s $Address push $seedApk $remoteApk 2>$null | Out-Null
+        }
+        finally {
+            $ErrorActionPreference = $previous
+        }
+        Invoke-BoxShell $Address 'am force-stop com.cxinventor.file.explorer' | Out-Null
+        Invoke-BoxShell $Address 'am start -W -n com.cxinventor.file.explorer/com.alphainventor.filemanager.activity.MainActivity' | Out-Null
+        Start-Sleep -Seconds 2
+        $xmlCx = Get-UiDumpXml $Address
+        if ($xmlCx) {
+            $dlNode = @($xmlCx.SelectNodes('//node')) | Where-Object { $_.text -eq 'Downloads' } | Select-Object -First 1
+            if ($dlNode) {
+                Tap-UiNode $Address $dlNode | Out-Null
+                Start-Sleep -Seconds 1
+            }
+            else {
+                $msNode = @($xmlCx.SelectNodes('//node')) | Where-Object { $_.text -eq 'Main storage' } | Select-Object -First 1
+                if ($msNode) {
+                    Tap-UiNode $Address $msNode | Out-Null
+                    Start-Sleep -Seconds 1
+                    $xmlMs = Get-UiDumpXml $Address
+                    if ($xmlMs) {
+                        $dNode = @($xmlMs.SelectNodes('//node')) | Where-Object { $_.text -eq 'Download' } | Select-Object -First 1
+                        if ($dNode) { Tap-UiNode $Address $dNode | Out-Null; Start-Sleep -Seconds 1 }
+                    }
+                }
+            }
+        }
+        $cxPicked = $false
+        $xmlDl = Get-UiDumpXml $Address
+        if ($xmlDl) {
+            $apkNode = @($xmlDl.SelectNodes('//node')) | Where-Object { $_.text -eq 'jio-installer-default.apk' } | Select-Object -First 1
+            if ($apkNode) {
+                Tap-UiNode $Address $apkNode | Out-Null
+                Start-Sleep -Seconds 1
+                $xmlOpen = Get-UiDumpXml $Address
+                if ($xmlOpen) {
+                    $openNodes = @($xmlOpen.SelectNodes('//node'))
+                    $pkgRows = @($openNodes | Where-Object { $_.text -eq 'Package installer' })
+                    if ($pkgRows.Count -ge 2) {
+                        # Second 'Package installer' row is Jio Installer (green icon).
+                        Tap-UiNode $Address $pkgRows[1] | Out-Null
+                        Start-Sleep -Milliseconds 600
+                        $alwaysCx = @($openNodes | Where-Object {
+                            ($_.GetAttribute('resource-id') -eq 'android:id/button1') -or ($_.text -match '(?i)^always$')
+                        }) | Select-Object -First 1
+                        if ($alwaysCx) {
+                            Tap-UiNode $Address $alwaysCx | Out-Null
+                            Start-Sleep -Seconds 1
+                            $cxPicked = $true
+                        }
+                    }
+                    else {
+                        $openText = ($openNodes | ForEach-Object { $_.text }) -join ' '
+                        if ($openText -match 'io\.github\.v0idspace\.jioinstaller|Jio Installer') {
+                            $cxPicked = $true
+                        }
+                    }
+                }
+            }
+        }
+        Invoke-BoxShell $Address 'input keyevent KEYCODE_BACK' | Out-Null
+        Invoke-BoxShell $Address "rm -f $remoteApk" | Out-Null
+        if ($cxPicked) {
+            Write-Ok 'Cx File Explorer APK default set to Jio Installer (Always)'
+        }
+        else {
+            Write-Note "Could not auto-select Jio Installer in Cx File Explorer; open any APK, pick the second 'Package installer' (green icon) and tap 'ALWAYS'."
+        }
+    }
+
+    Write-Step 'Setting Jio Installer as system-wide default APK installer'
     $resolveCmd = 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive'
     $resolved = ((Invoke-BoxShell $Address $resolveCmd) | Select-Object -Last 1)
     if ($resolved -match '^io\.github\.v0idspace\.jioinstaller/') {
@@ -2002,7 +2085,8 @@ function Enable-JioInstaller([string]$Address) {
                 break
             }
         }
-        Start-Sleep -Seconds 1
+        # Allow Android time to flush package-restrictions.xml before rebooting.
+        Start-Sleep -Seconds 3
         $resolvedAfter = ((Invoke-BoxShell $Address $resolveCmd) | Select-Object -Last 1)
         if ($resolvedAfter -match '^io\.github\.v0idspace\.jioinstaller/') {
             Write-Ok 'Jio Installer set as default APK installer'
