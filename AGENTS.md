@@ -188,6 +188,24 @@ Everything else runs as the normal user. Docker Desktop must be in **Linux
 container** mode; if `next` says `switch_containers`, that is a user click, not a
 command.
 
+Windows agent gotchas:
+- Before cloning a fresh copy, check whether an existing checkout of
+  `jio-stb-clean-home` is already on disk or running `eth_server.py` /
+  `pass_front.py`.
+- If `DOCKER=stopped` while `LAB_ADDRESS=present` and `FIREWALL=present`, ask
+  the user to open **Docker Desktop** from the Start menu instead of launching
+  it from a command shell that kills child processes on exit.
+- Never treat `Requesting administrator rights...` as proof that `cleanup`
+  finished. Always verify `docker ps`, helper processes, firewall rules and the
+  `Ethernet` lab IP afterwards; if containers or helpers are still running, run
+  `.\windows\stb.ps1 stop` (no admin) and give the user the exact Administrator
+  PowerShell `cleanup` command.
+- When `ADB_DEVICE=unauthorized`, hold a single `adb connect` open while waiting
+  (do not disconnect/reconnect every 2 s, which can dismiss the TV dialog).
+- On a new firmware where Jio apps still appear after `clean`, inspect **both**
+  `LEANBACK_LAUNCHER` and `LAUNCHER` intents — partner bloat such as Jio
+  NetVelocity (`com.inn.nvengineer`) does not have `jio` in its package name.
+
 ## macOS: admin steps
 
 `setup`, `start`, `stop` and `cleanup` need `sudo`, exactly like Linux. The

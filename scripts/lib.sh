@@ -166,6 +166,7 @@ backup_box() {
   dir="$BACKUP_ROOT/$unit"
   if [ -f "$dir/rollback.sh" ] && [ "${FORCE_BACKUP:-0}" != "1" ]; then
     if box_shell "$target" 'pm path com.gathin.tvhome' 2>/dev/null | grep -q '^package:'; then
+      write_rollback_scripts "$dir" "$unit"
       ok "Using existing backup: .state/backups/$unit"
       return 0
     fi
@@ -549,13 +550,19 @@ stop_stack() {
   compose_run -f "$COMPOSE_FILE" down
 }
 
+# Read-only lookup of the current adb transport state (never disconnects).
+adb_device_state() {
+  local target="$1"
+  adb devices -l 2>/dev/null | awk -v t="$target" '$1==t {print $2}'
+}
+
 # adb may keep a stale "offline" transport for an address we already know.
 adb_connect() {
   local target="$1"
   adb disconnect "$target" >/dev/null 2>&1 || true
   adb connect "$target" >/dev/null 2>&1 || true
   sleep 1
-  adb devices -l | awk -v t="$target" '$1==t {print $2}'
+  adb_device_state "$target"
 }
 
 # First ADB-over-LAN target advertised by mDNS (may be empty).

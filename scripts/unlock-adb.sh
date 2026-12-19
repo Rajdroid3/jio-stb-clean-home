@@ -131,8 +131,14 @@ if [ "$state" != "device" ]; then
   i=0
   while [ "$i" -lt 60 ]; do
     sleep 2
-    state="$(adb_connect "$TARGET" || true)"
+    # Hold the TCP connection open while 'unauthorized'; disconnecting every
+    # 2 s can dismiss the TV dialog on some firmwares (e.g. 22.1.09).
+    state="$(adb_device_state "$TARGET" || true)"
     [ "$state" = "device" ] && break
+    if [ -z "$state" ] || [ "$state" = "offline" ]; then
+      state="$(adb_connect "$TARGET" || true)"
+      [ "$state" = "device" ] && break
+    fi
     i=$((i + 1))
   done
 fi

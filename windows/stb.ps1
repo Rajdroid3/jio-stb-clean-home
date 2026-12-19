@@ -684,16 +684,10 @@ function Start-Helpers {
     return $log
 }
 
-function Get-AdbState([string]$Address) {
-    # PS 5.1 turns native stderr into a terminating error when
-    # $ErrorActionPreference is Stop; adb prints "no such device" on a first
-    # disconnect and "failed to authenticate" while the TV dialog is pending.
+function Get-AdbDeviceState([string]$Address) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $script:Adb disconnect $Address 2>$null | Out-Null
-        & $script:Adb connect $Address 2>$null | Out-Null
-        Start-Sleep -Milliseconds 800
         $lines = @(& $script:Adb devices 2>$null)
     }
     finally {
@@ -705,6 +699,23 @@ function Get-AdbState([string]$Address) {
         }
     }
     return 'unknown'
+}
+
+function Get-AdbState([string]$Address) {
+    # PS 5.1 turns native stderr into a terminating error when
+    # $ErrorActionPreference is Stop; adb prints "no such device" on a first
+    # disconnect and "failed to authenticate" while the TV dialog is pending.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Adb disconnect $Address 2>$null | Out-Null
+        & $script:Adb connect $Address 2>$null | Out-Null
+        Start-Sleep -Milliseconds 800
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    return (Get-AdbDeviceState $Address)
 }
 
 # Address for clean/restore: -Target wins, else the box on the direct cable.
@@ -723,8 +734,14 @@ function Connect-Adb([string]$Address, [switch]$Prompt) {
         Write-Host ''
         for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 2
-            $state = Get-AdbState $Address
+            # Hold the TCP connection open while 'unauthorized'; disconnecting
+            # every 2 s can dismiss the TV dialog on some firmwares (e.g. 22.1.09).
+            $state = Get-AdbDeviceState $Address
             if ($state -eq 'device') { break }
+            if ($state -eq 'offline' -or $state -eq 'unknown') {
+                $state = Get-AdbState $Address
+                if ($state -eq 'device') { break }
+            }
         }
     }
 
@@ -835,7 +852,17 @@ function Show-Next {
     $target = "${StbIp}:5555"
     $devState = 'no'
     if ($script:Adb) {
-        foreach ($row in @(& $script:Adb devices 2>$null)) {
+        # PS 5.1 treats adb's cold-start stderr banner as a terminating error
+        # under $ErrorActionPreference = 'Stop'.
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $adbRows = @(& $script:Adb devices 2>$null)
+        }
+        finally {
+            $ErrorActionPreference = $previous
+        }
+        foreach ($row in $adbRows) {
             $fields = $row -split '\s+'
             if ($fields.Count -ge 2 -and $fields[0] -eq $target) { $devState = $fields[1]; break }
         }
@@ -852,12 +879,19 @@ function Show-Next {
     $model = 'unknown'
     $clean = 'no'
     if ($devState -eq 'device') {
-        $m = ((& $script:Adb -s $target shell getprop ro.product.model 2>$null) -join '').Trim()
-        if ($m) { $model = $m }
-        & $script:Adb -s $target shell pm path com.gathin.tvhome 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            $homeActivity = ((& $script:Adb -s $target shell 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME' 2>$null) -join "`n").Trim()
-            if ($homeActivity -match 'com\.gathin\.tvhome') { $clean = 'yes' }
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $m = ((& $script:Adb -s $target shell getprop ro.product.model 2>$null) -join '').Trim()
+            if ($m) { $model = $m }
+            & $script:Adb -s $target shell pm path com.gathin.tvhome 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $homeActivity = ((& $script:Adb -s $target shell 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME' 2>$null) -join "`n").Trim()
+                if ($homeActivity -match 'com\.gathin\.tvhome') { $clean = 'yes' }
+            }
+        }
+        finally {
+            $ErrorActionPreference = $previous
         }
     }
 
@@ -1055,6 +1089,7 @@ function Backup-BoxState([string]$Address) {
     if ((Test-Path -LiteralPath $rollback) -and -not $ForceBackup) {
         $cleanInstalled = ((Invoke-BoxShell $Address 'pm path com.gathin.tvhome') -join "`n") -match 'package:'
         if ($cleanInstalled) {
+            New-RollbackScript $dir $info.Key
             Write-Ok "Using existing backup: .state\backups\$($info.Key)"
             return $dir
         }
@@ -1649,7 +1684,9 @@ function Reset-AcsUsbDebugCache {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $out = @(& $script:Docker exec genieacs-mongo mongosh --quiet genieacs --eval $js 2>$null)
+        # Pipe via stdin: PS 5.1 strips embedded double quotes in native
+        # --eval arguments passed to docker/mongosh.
+        $out = @($js | & $script:Docker exec -i genieacs-mongo mongosh --quiet genieacs 2>$null)
         return (($out | Out-String) -match 'cache_reset=')
     }
     catch { return $false }
@@ -2140,7 +2177,14 @@ function Invoke-Doctor {
 
     $hasDevice = $false
     if ($script:Adb) {
-        $devices = @(& $script:Adb devices 2>$null | Where-Object { $_ -match '\sdevice$' })
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $devices = @(& $script:Adb devices 2>$null | Where-Object { $_ -match '\sdevice$' })
+        }
+        finally {
+            $ErrorActionPreference = $previous
+        }
         if ($devices.Count -gt 0) { $hasDevice = $true; Add-Pass 'adb has an authorised device' }
         else { Add-Warn 'adb has no authorised device' }
     }
