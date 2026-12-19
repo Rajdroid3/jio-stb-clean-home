@@ -165,8 +165,24 @@ backup_box() {
   unit="$(box_unit_key "$target")"
   dir="$BACKUP_ROOT/$unit"
   if [ -f "$dir/rollback.sh" ] && [ "${FORCE_BACKUP:-0}" != "1" ]; then
-    ok "Using existing backup: .state/backups/$unit"
-    return 0
+    if box_shell "$target" 'pm path com.gathin.tvhome' 2>/dev/null | grep -q '^package:'; then
+      ok "Using existing backup: .state/backups/$unit"
+      return 0
+    fi
+    # The box is still stock, so a backup already here belongs to a different
+    # unit with the same model/build. Keep that rollback for the old unit and
+    # take a fresh backup for this one.
+    archive="$BACKUP_ROOT/$unit-$(date -u +%Y%m%d-%H%M%S)"
+    suffix=1
+    while [ -e "$archive" ]; do
+      archive="$BACKUP_ROOT/$unit-$(date -u +%Y%m%d-%H%M%S)-$suffix"
+      suffix=$((suffix + 1))
+    done
+    if mv "$dir" "$archive"; then
+      info "Archived previous backup: .state/backups/${archive##*/}"
+    else
+      die "Could not archive the existing backup at .state/backups/$unit. Move it aside or re-run with --force-backup."
+    fi
   fi
   rm -rf "$dir"
   mkdir -p "$dir/launcher" "$dir/tvhome" "$dir/screenshots"

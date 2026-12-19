@@ -831,7 +831,6 @@ function Show-Next {
 
     if (Test-Connection -ComputerName $StbIp -Count 1 -Quiet -ErrorAction SilentlyContinue) { $box = 'yes' } else { $box = 'no' }
     if (Test-TcpPort $StbIp 5555) { $adbPort = 'open' } else { $adbPort = 'closed' }
-    if (Test-UnlockQueued) { $queued = 'yes' } else { $queued = 'no' }
 
     $target = "${StbIp}:5555"
     $devState = 'no'
@@ -841,6 +840,14 @@ function Show-Next {
             if ($fields.Count -ge 2 -and $fields[0] -eq $target) { $devState = $fields[1]; break }
         }
     }
+
+    # ADB is already attached, so any unlock marker left from an earlier
+    # attempt is stale.
+    if ($devState -eq 'device') {
+        if (Test-UnlockQueued) { Clear-UnlockQueued }
+        $queued = 'no'
+    }
+    elseif (Test-UnlockQueued) { $queued = 'yes' } else { $queued = 'no' }
 
     $model = 'unknown'
     $clean = 'no'
@@ -1046,8 +1053,28 @@ function Backup-BoxState([string]$Address) {
     $rollback = Join-Path $dir 'rollback.ps1'
 
     if ((Test-Path -LiteralPath $rollback) -and -not $ForceBackup) {
-        Write-Ok "Using existing backup: .state\backups\$($info.Key)"
-        return $dir
+        $cleanInstalled = ((Invoke-BoxShell $Address 'pm path com.gathin.tvhome') -join "`n") -match 'package:'
+        if ($cleanInstalled) {
+            Write-Ok "Using existing backup: .state\backups\$($info.Key)"
+            return $dir
+        }
+        # The box is still stock, so a backup already here belongs to a
+        # different unit with the same model/build. Keep that rollback for the
+        # old unit and take a fresh backup for this one.
+        $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
+        $archive = Join-Path $BackupRoot "$($info.Key)-$stamp"
+        $suffix = 1
+        while (Test-Path -LiteralPath $archive) {
+            $archive = Join-Path $BackupRoot "$($info.Key)-$stamp-$suffix"
+            $suffix++
+        }
+        try {
+            Move-Item -LiteralPath $dir -Destination $archive -ErrorAction Stop
+            Write-Note "Archived previous backup: .state\backups\$(Split-Path -Leaf $archive)"
+        }
+        catch {
+            Stop-WithError "Could not archive the existing backup at .state\backups\$($info.Key). Move it aside or re-run with -ForceBackup."
+        }
     }
     if (Test-Path -LiteralPath $dir) {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue

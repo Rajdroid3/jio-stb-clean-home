@@ -114,6 +114,22 @@ PATH="$TMP:$PATH" bash -c '
   grep -q "$settings" "$dir/rollback.sh"
   ! grep -q "__MANAGED_SH__\|__STOCK_LAUNCHER__\|__UNIT__" "$dir/rollback.sh"
   ! grep -q "__MANAGED_PS__\|__STOCK_LAUNCHER__\|__UNIT__" "$dir/rollback.ps1"
+
+  # A stock box with an existing backup (a different unit with the same
+  # model/build) archives the old backup and takes a fresh one.
+  FORCE_BACKUP=0
+  backup_box 192.168.10.2:5555 >/dev/null
+  archived="$(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "test-unit-*" | head -n 1)"
+  [ -n "$archived" ] && [ -f "$archived/rollback.sh" ] || { echo "previous backup was not archived" >&2; exit 1; }
+  [ -f "$dir/rollback.sh" ] || { echo "fresh backup missing after archive" >&2; exit 1; }
+
+  # An already-cleaned box (CleanYourTV installed) reuses its own backup.
+  before="$(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "test-unit*" | wc -l | tr -d " ")"
+  export STUB_PHASE=rollback
+  backup_box 192.168.10.2:5555 >/dev/null
+  export STUB_PHASE=backup
+  after="$(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "test-unit*" | wc -l | tr -d " ")"
+  [ "$before" = "$after" ] || { echo "already-cleaned box should reuse its backup" >&2; exit 1; }
 ' _ "$ROOT" "$TMP"
 
 # Run the generated rollback against the stub and check the key actions.

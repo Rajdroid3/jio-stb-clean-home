@@ -190,7 +190,6 @@ if [ -f "$STATE_DIR/unlock-queued" ]; then
   esac
   if [ $(( $(date +%s) - queued_at )) -lt 3600 ]; then
     UNLOCK_QUEUED=yes
-    pass "ADB task is queued, waiting for the box to boot"
   else
     rm -f "$STATE_DIR/unlock-queued"
   fi
@@ -235,6 +234,17 @@ if [ "$HAVE_ADB" = yes ]; then
   else
     warn "adb has no transport to $TARGET"
   fi
+fi
+
+# ADB is already attached, so any unlock marker left from an earlier attempt is
+# stale; clear it instead of claiming a task is still queued.
+if [ "$ADB_DEVICE" = yes ]; then
+  if [ "$UNLOCK_QUEUED" = yes ]; then
+    UNLOCK_QUEUED=no
+    rm -f "$STATE_DIR/unlock-queued"
+  fi
+elif [ "$UNLOCK_QUEUED" = yes ]; then
+  pass "ADB task is queued, waiting for the box to boot"
 fi
 
 # ---------------------------------------------------------------------------

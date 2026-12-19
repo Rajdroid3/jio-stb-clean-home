@@ -11,6 +11,13 @@ the cable, cold-boot the box twice, accept the ADB dialog on the TV, move the
 cable back). Do not improvise commands — AGENTS.md and the `next` command tell you
 exactly what to run.
 
+Every session is a new device: when the user says "start" (or opens a new chat),
+run the loop from the top (next -> setup -> start -> cold boot -> unlock ->
+clean -> verify -> cleanup) even if an earlier session finished on this laptop.
+The only exception: if the user explicitly says "ADB activated", skip setup,
+start and unlock and go directly to the next step (clean, or verify if already
+cleaned), then cleanup. After cleanup, next showing setup again is expected.
+
 - Clone: git clone https://github.com/Shubham-Valesha/jio-stb-clean-home
 - Runbook (read this): https://raw.githubusercontent.com/Shubham-Valesha/jio-stb-clean-home/main/AGENTS.md
 - Full guide: https://raw.githubusercontent.com/Shubham-Valesha/jio-stb-clean-home/main/README.md

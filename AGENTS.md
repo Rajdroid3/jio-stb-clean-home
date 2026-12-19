@@ -70,6 +70,32 @@ Then continue below.
 
 ---
 
+## Session start — every session is a new device
+
+Treat every chat session as a **brand-new, untouched box**, even if an earlier
+session with the same model/build finished on this laptop. Old `.state/` files,
+backups, logs and screenshots from a previous session are history, not proof of
+what the box in front of you is doing now.
+
+- When the user says **"start"** (or simply opens a new session), begin at
+  Step 0 and run the loop from the top: `next` → `setup` → `start` → cold boot →
+  `unlock` → `clean` → `verify` → `cleanup`. Do not skip setup or unlock because
+  an earlier session already did them, and do not assume the box is still
+  cleaned or that ADB is still open.
+- The **only exception**: if the user explicitly says **"ADB activated"** (or
+  "ADB is activated"), ADB has already been enabled on the box for this session.
+  Skip `setup`, `start` and `unlock`; run `next` and go directly to the next
+  step it prints (`clean`, or `verify` if the clean home is already applied),
+  then `cleanup`. If `next` still reports `setup`/`start`/`unlock` despite
+  "ADB activated", say so and run only the printed command needed to reach the
+  box, then continue to `clean`.
+- If the user says "start" together with "ADB activated", follow the exception.
+- After `cleanup` the lab cable is gone, so `next` naturally reports
+  `NEXT_ACTION=setup` again. That means the session is over — do not try to
+  re-run anything on the box.
+
+---
+
 ## The one rule
 
 Start every round with the machine-readable state:
@@ -207,6 +233,13 @@ Say one action at a time. Wait for confirmation before continuing.
    Never print Wi-Fi SSIDs or credentials from the box.
 6. **Verify each step.** A command that returned is not proof; re-run `next`.
 7. **Use the user's terminal for `sudo`.** Do not assume passwordless sudo.
+8. **Never echo raw tool output that may contain personal data.** The ACS
+   device id, serials, SSIDs, MACs and LAN addresses must never be printed,
+   pasted or committed. Let the scripts print model/build only, and redact or
+   filter any ad-hoc command output before showing it.
+9. **Never reuse a previous session's state as proof.** Backups, markers and
+   verify reports on disk do not mean the box in front of you is cleaned; follow
+   the Session start rule above.
 
 ---
 
@@ -369,7 +402,11 @@ The clean step does all of this itself, in order:
 1. Backs up the box to `.state/backups/<model>-<build>/` (launcher APK(s),
    `disabled_packages.txt`, existing CleanYourTV `config.json`/wallpapers,
    Android settings) and generates `rollback.ps1` and `rollback.sh`. Never use
-   the serial in the folder name.
+   the serial in the folder name. If that folder already has a backup but the
+   box is still stock (CleanYourTV is not installed), it is a different unit
+   with the same model/build: the old backup is archived as
+   `.state/backups/<unit>-<timestamp>/` and a fresh backup is taken for this
+   box. An already-cleaned box reuses its own backup.
 2. Installs CleanYourTV v3.6.0 (`versionCode 15`), writes `config.json`
    (`app_library: true`, `tile_menu: true`), grants location +
    `WRITE_SECURE_SETTINGS`, allows `AUTO_START`/`APP_AUTO_START` +
@@ -496,7 +533,9 @@ A factory reset also undoes everything but wipes apps and logins.
 ## Communication
 
 - One physical action at a time. Wait for the user to confirm.
-- Say what you are about to run and why, in plain language.
+- Say what you are about to run and why, in plain language **before** starting
+  it. If a step runs in the background, say so and give a short status when it
+  finishes; do not leave the user guessing what is happening.
 - When a step is slow (Docker pull, boot, TLS wait), say so instead of going quiet.
 - Report the model and firmware, never the serial or device ID.
 - If you are unsure whether a package is safe to disable, leave it enabled.

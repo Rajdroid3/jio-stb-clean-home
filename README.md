@@ -147,6 +147,12 @@ subscription bypass. It changes settings on a device you own.
 
 ## How the agent drives it
 
+Every new chat is treated as a **new device**: the agent starts from the top of
+the loop, even if an earlier session finished on this laptop. If ADB is already
+enabled on the box for that session, say **"ADB activated"** and the agent skips
+setup, start and unlock and goes straight to the next step (`clean`, or `verify`
+if the clean home is already applied).
+
 Under the hood the agent loops on one command, `next`, which prints `KEY=value`
 state plus a single `NEXT_ACTION`, a literal `NEXT_COMMAND`, and a
 plain-language `NEXT_INSTRUCTION`. The agent does the action, re-runs `next`, and
@@ -551,7 +557,11 @@ bash scripts/stb.sh clean 192.168.10.2:5555
 1. **Backup first** into `.state/backups/<model>-<build>/`: the stock launcher
    APK(s), `disabled_packages.txt`, any existing CleanYourTV `config.json` and
    wallpapers, and the Android settings `clean` is about to change. It also
-   generates `rollback.ps1` and `rollback.sh` for that unit.
+   generates `rollback.ps1` and `rollback.sh` for that unit. If that folder
+   already holds a backup but the box is still stock (CleanYourTV is not
+   installed), it is a different unit with the same model/build: the old backup
+   is archived as `.state/backups/<unit>-<timestamp>/` and a fresh backup is
+   taken for this box. An already-cleaned box reuses its own backup.
 2. **CleanYourTV v3.6.0** (`versionCode 15`, HOME `priority="1000"`): install,
    push `config.json` (`{"app_library": true, "tile_menu": true}`) through
    ThemeProvider, grant location + `WRITE_SECURE_SETTINGS`, allow
@@ -1066,6 +1076,10 @@ You do not even need to clone it yourself. Open
 The agent clones the repo, reads `AGENTS.md`, and runs the whole procedure. You
 still do the physical bits: plugging the cable, power-cycling the box, and
 accepting the dialog on the TV.
+
+Every new chat is a fresh start for a new box. If ADB is already activated on the
+box, mention **"ADB activated"** in your first message and the agent will skip
+setup, start and unlock and go straight to the next step (`clean`).
 
 If you already have the repo open in opencode, the bundled command does the same:
 
