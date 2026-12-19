@@ -4,10 +4,11 @@
 Used by both the Linux shell scripts and the Windows PowerShell script so the
 queue logic (delete stale tasks, queue only USBDebugging) lives in one place.
 
-    python3 scripts/acs.py wait   --url http://127.0.0.1:7557 --timeout 120
-    python3 scripts/acs.py clear  --url http://127.0.0.1:7557 --device <id>
-    python3 scripts/acs.py queue  --url http://127.0.0.1:7557 --device <id>
-    python3 scripts/acs.py list   --url http://127.0.0.1:7557
+    python3 scripts/acs.py wait          --url http://127.0.0.1:7557 --timeout 120 [--since 2026-12-19T15:00:00Z]
+    python3 scripts/acs.py clear         --url http://127.0.0.1:7557 --device <id>
+    python3 scripts/acs.py queue         --url http://127.0.0.1:7557 --device <id>
+    python3 scripts/acs.py ensure-preset --url http://127.0.0.1:7557
+    python3 scripts/acs.py list          --url http://127.0.0.1:7557
 
 Every command prints a single useful line on success and exits non-zero on
 failure, so the caller can rely on the exit status.
@@ -16,6 +17,7 @@ failure, so the caller can rely on the exit status.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import sys
 import time
@@ -25,18 +27,37 @@ import urllib.request
 
 
 def _request(url: str, method: str = "GET", body: object | None = None,
-             timeout: int = 5) -> object:
+             timeout: int = 5, raw_body: bytes | None = None,
+             content_type: str = "application/json") -> object:
     data = None
     headers = {}
-    if body is not None:
+    if raw_body is not None:
+        data = raw_body
+        headers["Content-Type"] = content_type
+    elif body is not None:
         data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
+        headers["Content-Type"] = content_type
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
         if not raw:
             return None
         return json.loads(raw.decode())
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    text = ts.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def get_devices(base: str) -> list[dict]:
@@ -62,12 +83,23 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
+    since_dt = _parse_iso(args.since) if args.since else None
+    if args.since and since_dt is None:
+        print(f"invalid --since timestamp: {args.since}", file=sys.stderr)
+        return 1
     deadline = time.monotonic() + args.timeout
     while True:
         try:
             devs = get_devices(args.url)
         except (urllib.error.URLError, OSError, ValueError):
             devs = []
+        if since_dt is not None:
+            filtered = []
+            for d in devs:
+                li = _parse_iso(d.get("_lastInform"))
+                if li is not None and li >= since_dt:
+                    filtered.append(d)
+            devs = filtered
         if devs:
             print(newest_device(devs))
             return 0
@@ -75,6 +107,38 @@ def cmd_wait(args: argparse.Namespace) -> int:
             print(f"no device checked in within {args.timeout}s", file=sys.stderr)
             return 1
         time.sleep(args.interval)
+
+
+def cmd_ensure_preset(args: argparse.Namespace) -> int:
+    # Enable USBDebugging on the very first 0 BOOTSTRAP / 1 BOOT Inform so a
+    # brand-new STB unlocks on ONE cold boot instead of two.
+    provision_js = (
+        "const now = Date.now();\n"
+        'declare("Device.JioSTB.USB.USBDebugging", {value: now}, {value: true});\n'
+    )
+    _request(
+        f"{args.url}/provisions/jio-usb-debug",
+        method="PUT",
+        raw_body=provision_js.encode("utf-8"),
+        content_type="text/plain",
+    )
+    preset = {
+        "weight": 10,
+        "events": {
+            "0 BOOTSTRAP": True,
+            "1 BOOT": True,
+        },
+        "precondition": "",
+        "configurations": [
+            {
+                "type": "provision",
+                "name": "jio-usb-debug",
+            }
+        ],
+    }
+    _request(f"{args.url}/presets/jio-usb-debug", method="PUT", body=preset)
+    print("preset jio-usb-debug ready (1-boot unlock)")
+    return 0
 
 
 def cmd_clear(args: argparse.Namespace) -> int:
@@ -117,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="wait for a box to check in and print its id")
     w.add_argument("--timeout", type=int, default=120)
     w.add_argument("--interval", type=float, default=3)
+    w.add_argument("--since", default=None,
+                   help="ignore devices whose _lastInform is older than this ISO UTC timestamp")
     w.set_defaults(func=cmd_wait)
 
     c = sub.add_parser("clear", parents=[common],
@@ -128,6 +194,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="queue only USBDebugging=true")
     q.add_argument("--device", required=True)
     q.set_defaults(func=cmd_queue)
+
+    ep = sub.add_parser("ensure-preset", parents=[common],
+                        help="install the 1-boot USBDebugging provision and preset")
+    ep.set_defaults(func=cmd_ensure_preset)
 
     l = sub.add_parser("list", parents=[common], help="list known boxes")
     l.set_defaults(func=cmd_list)

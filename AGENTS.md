@@ -562,6 +562,14 @@ A factory reset also undoes everything but wipes apps and logins.
 ## Communication
 
 - One physical action at a time. Wait for the user to confirm.
+- When the agent harness supports interactive multiple-choice prompts, use
+  clickable options instead of making the user type short confirmations
+  (booting, setup ready, TV checked, cleanup, commit/push).
+- `start` installs the GenieACS 1-boot `jio-usb-debug` provision/preset so a
+  brand-new box unlocks on its **first** cold boot; check port 5555 after boot
+  #1 and only fall back to `unlock -QueueOnly` (using `acs.py wait --since` so
+  an earlier box in MongoDB is never picked) + boot #2 if port 5555 is still
+  closed.
 - Say what you are about to run and why, in plain language **before** starting
   it. If a step runs in the background, say so and give a short status when it
   finishes; do not leave the user guessing what is happening.

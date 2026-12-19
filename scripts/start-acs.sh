@@ -24,6 +24,22 @@ fi
 info "Starting GenieACS + MongoDB"
 compose_run -f "$COMPOSE_FILE" up -d
 
+info "Installing 1-boot USBDebugging preset in GenieACS"
+PY="$(py_bin)"
+preset_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if "$PY" "$REPO_ROOT/scripts/acs.py" ensure-preset --url "$NBI_URL" >/dev/null 2>&1; then
+    preset_ok=1
+    break
+  fi
+  sleep 1
+done
+if [ "$preset_ok" -eq 1 ]; then
+  ok "1-boot USBDebugging preset ready (first cold boot unlocks ADB)"
+else
+  warn "Could not install 1-boot preset; unlock will queue the task on boot #2 as fallback."
+fi
+
 info "Restarting the DHCP/DNS/TLS helper"
 stop_helpers
 sleep 1

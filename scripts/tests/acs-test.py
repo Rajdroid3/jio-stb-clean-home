@@ -39,6 +39,7 @@ def reset_state() -> None:
         log=[],
         deleted=[],
         posted=[],
+        puts={},
         tasks=[{"_id": "task-1"}, {"_id": "task-2"}],
     )
 
@@ -79,6 +80,14 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length)
         STATE["posted"].append(json.loads(raw.decode()))
+        self._send({})
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._log("PUT")
+        path = urlparse(self.path).path
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode()
+        STATE["puts"][path] = raw
         self._send({})
 
 
@@ -152,6 +161,26 @@ class AcsTest(unittest.TestCase):
         self.assertTrue(
             any(line.startswith("POST /devices/dev-1/tasks") for line in STATE["log"])
         )
+
+    def test_wait_since_filters_old_devices(self) -> None:
+        ok = self.acs("wait", "--timeout", "1", "--interval", "0.1", "--since", "2026-05-01T00:00:00Z")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stdout.strip(), "dev-1")
+
+        none = self.acs("wait", "--timeout", "0.2", "--interval", "0.1", "--since", "2027-01-01T00:00:00Z")
+        self.assertNotEqual(none.returncode, 0)
+
+    def test_ensure_preset_puts_provision_and_preset(self) -> None:
+        result = self.acs("ensure-preset")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("preset jio-usb-debug ready", result.stdout)
+        puts = STATE["puts"]
+        self.assertIn("/provisions/jio-usb-debug", puts)
+        self.assertIn("Device.JioSTB.USB.USBDebugging", puts["/provisions/jio-usb-debug"])
+        self.assertIn("/presets/jio-usb-debug", puts)
+        preset = json.loads(puts["/presets/jio-usb-debug"])
+        self.assertEqual(preset["events"], {"0 BOOTSTRAP": True, "1 BOOT": True})
+        self.assertEqual(preset["configurations"], [{"type": "provision", "name": "jio-usb-debug"}])
 
 
 if __name__ == "__main__":

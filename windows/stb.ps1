@@ -1667,6 +1667,23 @@ function Invoke-Start {
     Write-Step 'Starting GenieACS + MongoDB'
     Start-Compose
 
+    Write-Step 'Installing 1-boot USBDebugging preset in GenieACS'
+    $presetOk = $false
+    for ($p = 0; $p -lt 10; $p++) {
+        try {
+            $out = Invoke-Acs @('ensure-preset', '--url', $NbiUrl) -Quiet
+            if (($out | Out-String) -match 'ready') { $presetOk = $true; break }
+        }
+        catch { }
+        Start-Sleep -Seconds 1
+    }
+    if ($presetOk) {
+        Write-Ok '1-boot USBDebugging preset ready (first cold boot unlocks ADB)'
+    }
+    else {
+        Write-Note 'Could not install 1-boot preset; unlock will queue the task on boot #2 as fallback.'
+    }
+
     Write-Step 'Restarting the DHCP/DNS/TLS helper'
     Stop-Helpers
     Start-Sleep -Seconds 1
