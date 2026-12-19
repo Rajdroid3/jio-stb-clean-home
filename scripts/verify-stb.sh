@@ -316,7 +316,7 @@ result HOME_APPS_FILTERED "$hidden_ok" \
   "$([ "$hidden_ok" = 1 ] && echo 'only kept apps pinned; others hidden' || echo 'hidden_apps/dock_apps missing in config.json')" 1
 
 if [ "$jio_inst_present" -eq 1 ]; then
-  apk_handler="$(sh_out 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' | tail -n 1)"
+  apk_handler="$(sh_out 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' | tail -n 1)"
   apk_ok=0
   if printf '%s' "$apk_handler" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then apk_ok=1; fi
   result JIO_INSTALLER_DEFAULT_APK "$apk_ok" \

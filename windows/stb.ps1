@@ -1580,7 +1580,7 @@ function Invoke-BoxVerification([string]$Address) {
     Add-Result 'HOME_APPS_FILTERED' $hiddenOk $(if ($hiddenOk) { 'only kept apps pinned; others hidden' } else { 'hidden_apps/dock_apps missing in config.json' }) -WarnOnly
 
     if ($jioInstalled) {
-        $apkHandler = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive') | Select-Object -Last 1)
+        $apkHandler = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive') | Select-Object -Last 1)
         if ($null -eq $apkHandler) { $apkHandler = '' }
         $apkHandler = ([string]$apkHandler).Trim()
         Add-Result 'JIO_INSTALLER_DEFAULT_APK' ($apkHandler -match '^io\.github\.v0idspace\.jioinstaller/') $(if ($apkHandler -match '^io\.github\.v0idspace\.jioinstaller/') { $apkHandler } else { "current: $apkHandler (pick Jio Installer -> Always on first APK)" }) -WarnOnly
@@ -1873,6 +1873,10 @@ function Set-CleanHomeApps([string]$Address) {
         Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue
     }
     Invoke-BoxShell $Address 'am force-stop com.gathin.tvhome' | Out-Null
+    # Android clears a package's accessibility services on force-stop, so
+    # re-bind HomeKeyService + InputKeyService right after reloading config.json.
+    Invoke-BoxShell $Address 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' | Out-Null
+    Invoke-BoxShell $Address 'settings put secure accessibility_enabled 1' | Out-Null
     Invoke-BoxShell $Address 'am start -W -n com.gathin.tvhome/.MainActivity' | Out-Null
     Write-Ok "Homescreen keeps: $($dockApps -join ', ') ($($hiddenApps.Count) hidden)"
 }
@@ -1958,13 +1962,15 @@ function Enable-JioInstaller([string]$Address) {
     }
 
     Write-Step 'Setting Jio Installer as default APK installer'
-    $resolveCmd = 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive'
+    $resolveCmd = 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive'
     $resolved = ((Invoke-BoxShell $Address $resolveCmd) | Select-Object -Last 1)
     if ($resolved -match '^io\.github\.v0idspace\.jioinstaller/') {
         Write-Ok 'Jio Installer is already the default APK installer'
     }
     else {
-        Invoke-BoxShell $Address 'am start -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' | Out-Null
+        # Use content:// (not file://): Android's package installer only matches
+        # content://, so file:// falsely looks like Jio Installer is already default.
+        Invoke-BoxShell $Address 'am start -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' | Out-Null
         $picked = $false
         for ($j = 0; $j -lt 6; $j++) {
             Start-Sleep -Seconds 1

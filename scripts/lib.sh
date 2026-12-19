@@ -736,6 +736,10 @@ PY
   box_shell "$target" 'content write --uri content://com.gathin.tvhome.theme/config.json < /sdcard/jio-stb-config.json' >/dev/null 2>&1 || true
   box_shell "$target" 'rm -f /sdcard/jio-stb-config.json' >/dev/null 2>&1 || true
   box_shell "$target" 'am force-stop com.gathin.tvhome' >/dev/null 2>&1 || true
+  # Android clears a package's accessibility services on force-stop, so
+  # re-bind HomeKeyService + InputKeyService right after reloading config.json.
+  box_shell "$target" 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' >/dev/null 2>&1 || true
+  box_shell "$target" 'settings put secure accessibility_enabled 1' >/dev/null 2>&1 || true
   box_shell "$target" 'am start -W -n com.gathin.tvhome/.MainActivity' >/dev/null 2>&1 || true
   ok "Homescreen keeps: ${dock_csv//,/, }"
 }
@@ -846,11 +850,13 @@ setup_jio_installer() {
   fi
 
   info "Setting Jio Installer as default APK installer"
-  resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  # Use content:// (not file://): Android's package installer only matches
+  # content://, so file:// falsely looks like Jio Installer is already default.
+  resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
   if printf '%s' "$resolved" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then
     ok "Jio Installer is already the default APK installer"
   else
-    box_shell "$target" 'am start -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' >/dev/null 2>&1 || true
+    box_shell "$target" 'am start -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' >/dev/null 2>&1 || true
     for i in 1 2 3 4 5 6; do
       sleep 1
       if _ui_tap_match "$target" jio_installer_item >/dev/null 2>&1; then
@@ -865,7 +871,7 @@ setup_jio_installer() {
       fi
     done
     sleep 1
-    resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///data/local/tmp/default.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+    resolved="$(box_shell "$target" 'cmd package resolve-activity --brief -a android.intent.action.VIEW -d content://com.example/test.apk -t application/vnd.android.package-archive' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
     if printf '%s' "$resolved" | grep -q '^io\.github\.v0idspace\.jioinstaller/'; then
       ok "Jio Installer set as default APK installer"
     elif [ "$picked" -eq 1 ]; then
