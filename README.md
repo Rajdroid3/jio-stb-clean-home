@@ -610,7 +610,7 @@ reports `0 fail`.
 
 `packages.txt` is the single source; the groups are:
 
-**`core` — uninstalled for user 0 (38 packages)**
+**`core` — uninstalled for user 0 (39 packages)**
 
 ```
 com.iwedia.ui.rjio.launcher.reliance
@@ -651,6 +651,7 @@ com.jio.jiocloudpc
 com.jio.stb.catv
 com.media.jio.sso.stb
 com.inn.nvengineer
+com.jio.jiocall
 ```
 
 **`ott` — preinstalled OTT apps uninstalled for user 0 (9 packages; Netflix is kept)**

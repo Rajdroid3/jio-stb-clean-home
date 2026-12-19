@@ -55,6 +55,7 @@ core     com.jio.jiocloudpc
 core     com.jio.stb.catv
 core     com.media.jio.sso.stb
 core     com.inn.nvengineer
+core     com.jio.jiocall
 
 ott      com.amazon.amazonvideo.livingroom
 ott      in.startv.hotstar
