@@ -96,7 +96,9 @@ result ACCESSIBILITY_ENABLED "$([ "$a11y_on" = 1 ] && echo 1 || echo 0)" "${a11y
 listeners="$(box_setting "$TARGET" secure enabled_notification_listeners)"
 listeners="$(box_trim "$listeners")"
 guard_ok=0
-case "$listeners" in *com.gathin.tvhome/.GuardRevival*) guard_ok=1 ;; esac
+case "$listeners" in
+  *com.gathin.tvhome/.GuardRevival*|*com.gathin.tvhome/com.gathin.tvhome.GuardRevival*) guard_ok=1 ;;
+esac
 result GUARD_REVIVAL "$guard_ok" "$listeners"
 
 dump_a11y="$(sh_out 'dumpsys accessibility')"
@@ -128,7 +130,13 @@ if [ "$auto_ok" = 0 ]; then
   auto_start="$(sh_out 'appops get com.gathin.tvhome AUTO_START')"
   case "$auto_start" in *allow*) auto_ok=1 ;; esac
 fi
-result AUTO_START "$auto_ok" "$(box_trim "$auto_start")"
+auto_start="$(box_trim "$auto_start")"
+if [ "$auto_ok" = 0 ] && { [ -z "$auto_start" ] || printf '%s' "$auto_start" | grep 'Unknown operation' >/dev/null; }; then
+  # Some Jio firmware builds do not define the auto-start appops at all.
+  result AUTO_START 0 'op not defined on this firmware' 1
+else
+  result AUTO_START "$auto_ok" "$auto_start"
+fi
 
 config_raw="$(sh_out 'content read --uri content://com.gathin.tvhome.theme/config.json' | tr -d ' \t\r\n')"
 config_ok=0
@@ -169,7 +177,18 @@ if [ -z "$ssid" ]; then
 fi
 ssid_ok=0
 case "$ssid" in ''|'<unknown ssid>'|'<none>') ;; *) ssid_ok=1 ;; esac
-result WIFI_SSID_VISIBLE "$ssid_ok" "$([ "$ssid_ok" = 1 ] && echo 'connected (SSID hidden)' || echo 'not found in dumpsys wifi')"
+if [ "$ssid_ok" = 1 ]; then
+  result WIFI_SSID_VISIBLE 1 'connected (SSID hidden)'
+else
+  # The box is on the direct lab cable, so Wi-Fi may be enabled but not
+  # associated. Report it as a warning instead of failing the whole run.
+  wifi_on="$(box_trim "$(box_setting "$TARGET" global wifi_on)")"
+  if [ "$wifi_on" = 1 ]; then
+    result WIFI_SSID_VISIBLE 0 'Wi-Fi enabled, not connected on the lab cable' 1
+  else
+    result WIFI_SSID_VISIBLE 0 'Wi-Fi off / not connected' 1
+  fi
+fi
 
 date_text="$(sh_out 'date' | tail -n 1)"
 date_text="$(box_trim "$date_text")"
@@ -187,15 +206,21 @@ dns_ping="$(sh_out 'ping -c 1 -W 3 dns.adguard-dns.com')"
 dns_ping_ok=0
 case "$dns_ping" in *'1 received'*) dns_ping_ok=1 ;; esac
 result DNS_VALIDATION "$dns_ping_ok" \
-  "$([ "$dns_ping_ok" = 1 ] && echo 'resolved and reachable' || echo 'ping did not confirm')" 1
+  "$([ "$dns_ping_ok" = 1 ] && echo 'resolved and reachable' || echo 'not reachable on the lab DNS link')" 1
 
 ad_ping="$(sh_out 'ping -c 1 -W 3 doubleclick.net')"
 ad_blocked=0
 case "$ad_ping" in
   *'unknown host'*|*'No address associated'*|*'Name or service not known'*|*'Network is unreachable'*) ad_blocked=1 ;;
 esac
-result AD_BLOCKING "$ad_blocked" \
-  "$([ "$ad_blocked" = 1 ] && echo 'test ad host blocked' || echo 'test ad host resolved')" 1
+if [ "$ad_blocked" = 1 ] && [ "$dns_ping_ok" = 1 ]; then
+  ad_ok=1; ad_detail='test ad host blocked'
+elif [ "$ad_blocked" = 1 ]; then
+  ad_ok=0; ad_detail='inconclusive (DNS unreachable on lab link)'
+else
+  ad_ok=0; ad_detail='test ad host resolved'
+fi
+result AD_BLOCKING "$ad_ok" "$ad_detail" 1
 
 # Sleep off and setup complete
 result SLEEP_SCREEN_OFF_TIMEOUT "$(is_setting system screen_off_timeout 2147483647 && echo 1 || echo 0)" \
@@ -288,7 +313,17 @@ sleep 2
 home_shot="$shot_dir/after-reboot-home.png"
 result SCREENSHOT_HOME "$(save_shot "$home_shot" && echo 1 || echo 0)" 'screenshots/after-reboot-home.png'
 
-box_shell "$TARGET" 'input keyevent --longpress KEYCODE_DPAD_CENTER' >/dev/null 2>&1 || true
+# A real touch hold opens CleanYourTV's tile menu (Replace / Move / Remove /
+# App info). `input keyevent --longpress` only sends a quick click and launches
+# the app instead, so long-press the second tile by coordinates.
+screen_size="$(sh_out 'wm size' | grep -oE '[0-9]+x[0-9]+' | tail -n 1)"
+screen_w="${screen_size%x*}"
+screen_h="${screen_size#*x}"
+case "$screen_w" in ''|*[!0-9]*) screen_w=1920 ;; esac
+case "$screen_h" in ''|*[!0-9]*) screen_h=1080 ;; esac
+tile_x=$((screen_w * 39 / 100))
+tile_y=$((screen_h * 77 / 100))
+box_shell "$TARGET" "input touchscreen swipe $tile_x $tile_y $tile_x $tile_y 1400" >/dev/null 2>&1 || true
 sleep 1
 tile_shot="$shot_dir/tile-menu.png"
 result SCREENSHOT_TILE_MENU "$(save_shot "$tile_shot" && echo 1 || echo 0)" 'screenshots/tile-menu.png'

@@ -389,10 +389,34 @@ function Get-DockerExe {
     return $null
 }
 
+function Get-DockerDesktopExe {
+    $candidates = @()
+    if ($script:Docker) {
+        $binDir = Split-Path -Parent $script:Docker
+        $candidates += (Join-Path (Split-Path -Parent (Split-Path -Parent $binDir)) 'Docker Desktop.exe')
+    }
+    $candidates += @(
+        (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\Docker Desktop.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Docker\Docker Desktop.exe')
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    return $null
+}
+
 function Test-DockerReady {
     if (-not $script:Docker) { return $false }
-    & $script:Docker info 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Docker info 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
 }
 
 function Test-DockerLinux {
@@ -427,8 +451,8 @@ function Ensure-Docker {
     }
 
     if (-not (Test-DockerReady)) {
-        $desktop = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
-        if (Test-Path $desktop) { Start-Process $desktop | Out-Null }
+        $desktop = Get-DockerDesktopExe
+        if ($desktop) { Start-Process -FilePath $desktop | Out-Null }
         Write-Step "Waiting for Docker Desktop to start (the first launch can take a while)"
         for ($i = 0; $i -lt 80; $i++) {
             Start-Sleep -Seconds 3
@@ -453,6 +477,8 @@ function Ensure-Docker {
 }
 
 function Invoke-Docker([string[]]$DockerArgs) {
+    if (-not $script:Docker) { $script:Docker = Get-DockerExe }
+    if (-not $script:Docker) { Stop-WithError 'docker.exe was not found. Run: .\windows\stb.ps1 setup' }
     # Send docker's own output to the host so only the exit code is returned.
     # Without the redirect the function emits docker's stdout ahead of the code
     # and `$rc -ne 0` becomes true whenever docker prints anything.
@@ -646,7 +672,8 @@ function Start-Helpers {
 
     $arguments = @()
     if ($script:PyPre) { $arguments += $script:PyPre }
-    $arguments += @('-u', ('"' + $ethServer + '"'))
+    # Force UTF-8 so the check-mark banner does not crash on a cp1252 pipe.
+    $arguments += @('-X', 'utf8', '-u', ('"' + $ethServer + '"'))
 
     $proc = Start-Process -FilePath $script:PyExe -ArgumentList $arguments `
         -WorkingDirectory $GuideDir -RedirectStandardOutput $log -RedirectStandardError $errLog `
@@ -658,11 +685,20 @@ function Start-Helpers {
 }
 
 function Get-AdbState([string]$Address) {
-    & $script:Adb disconnect $Address 2>$null | Out-Null
-    & $script:Adb connect $Address 2>$null | Out-Null
-    Start-Sleep -Milliseconds 800
-
-    $lines = & $script:Adb devices 2>$null
+    # PS 5.1 turns native stderr into a terminating error when
+    # $ErrorActionPreference is Stop; adb prints "no such device" on a first
+    # disconnect and "failed to authenticate" while the TV dialog is pending.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $script:Adb disconnect $Address 2>$null | Out-Null
+        & $script:Adb connect $Address 2>$null | Out-Null
+        Start-Sleep -Milliseconds 800
+        $lines = @(& $script:Adb devices 2>$null)
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
     foreach ($line in $lines) {
         if ($line -match '^(\S+)\s+(\S+)') {
             if ($matches[1] -eq $Address) { return $matches[2] }
@@ -1293,7 +1329,7 @@ function Save-BoxScreenshot([string]$Address, [string]$LocalPath) {
         if (Test-Path -LiteralPath $LocalPath) { Remove-Item -LiteralPath $LocalPath -Force -ErrorAction SilentlyContinue }
         & $script:Adb -s $Address pull $remote $LocalPath 2>$null | Out-Null
         & $script:Adb -s $Address shell "rm -f $remote" 2>$null | Out-Null
-        return (Test-Path -LiteralPath $LocalPath -and ((Get-Item -LiteralPath $LocalPath).Length -gt 0))
+        return ((Test-Path -LiteralPath $LocalPath) -and ((Get-Item -LiteralPath $LocalPath).Length -gt 0))
     }
     finally {
         $ErrorActionPreference = $previous
@@ -1309,7 +1345,7 @@ function Invoke-BoxVerification([string]$Address) {
 
     $pass = 0; $warn = 0; $fail = 0
     $report = New-Object System.Collections.Generic.List[string]
-    $report.Add("Jio STB verification - $(Get-Date).ToUniversalTime().ToString('o')")
+    $report.Add("Jio STB verification - $((Get-Date).ToUniversalTime().ToString('o'))")
     $report.Add("model=$($info.Model) build=$($info.Build) unit=$($info.Key)")
 
     function Add-Result([string]$Name, [bool]$Ok, [string]$Detail, [switch]$WarnOnly) {
@@ -1341,7 +1377,8 @@ function Invoke-BoxVerification([string]$Address) {
     Add-Result 'ACCESSIBILITY_ENABLED' ($a11yOn -eq '1') $a11yOn
 
     $listeners = Get-BoxSetting $Address 'secure' 'enabled_notification_listeners'
-    Add-Result 'GUARD_REVIVAL' ($listeners -match 'com\.gathin\.tvhome/\.GuardRevival') $listeners
+    # Android stores the flattened component (pkg/pkg.Class); accept both forms.
+    Add-Result 'GUARD_REVIVAL' ($listeners -match 'com\.gathin\.tvhome/(?:\.|com\.gathin\.tvhome\.)GuardRevival') $listeners
 
     $dumpA11y = (Invoke-BoxShell $Address 'dumpsys accessibility') -join "`n"
     $crashedOk = $true
@@ -1360,7 +1397,13 @@ function Invoke-BoxVerification([string]$Address) {
     if ($autoStart -notmatch 'allow') {
         $autoStart = ((Invoke-BoxShell $Address 'appops get com.gathin.tvhome AUTO_START') -join ' ')
     }
-    Add-Result 'AUTO_START' ($autoStart -match 'allow') $autoStart
+    if ($autoStart -notmatch 'allow' -and ([string]::IsNullOrWhiteSpace($autoStart) -or $autoStart -match 'Unknown operation')) {
+        # Some Jio firmware builds do not define the auto-start appops at all.
+        Add-Result 'AUTO_START' $false 'op not defined on this firmware' -WarnOnly
+    }
+    else {
+        Add-Result 'AUTO_START' ($autoStart -match 'allow') $autoStart
+    }
 
     $configRaw = (Invoke-BoxShell $Address 'content read --uri content://com.gathin.tvhome.theme/config.json') -join "`n"
     $configOk = $false
@@ -1393,7 +1436,15 @@ function Invoke-BoxVerification([string]$Address) {
     $ssidMatch = [regex]::Match($wifiDump, 'SSID:\s*"?([^",\r\n]+)')
     $ssid = if ($ssidMatch.Success) { $ssidMatch.Groups[1].Value.Trim() } else { '' }
     $wifiOk = ($ssid -ne '' -and $ssid -notmatch '<unknown ssid>' -and $ssid -notmatch '^<none>$')
-    Add-Result 'WIFI_SSID_VISIBLE' $wifiOk $(if ($wifiOk) { 'connected (SSID hidden)' } else { 'not found in dumpsys wifi' })
+    if ($wifiOk) {
+        Add-Result 'WIFI_SSID_VISIBLE' $true 'connected (SSID hidden)'
+    }
+    else {
+        # The box is on the direct lab cable, so Wi-Fi may be enabled but not
+        # associated. Report it as a warning instead of failing the whole run.
+        $wifiOn = ((Get-BoxSetting $Address 'global' 'wifi_on') -eq '1')
+        Add-Result 'WIFI_SSID_VISIBLE' $false $(if ($wifiOn) { 'Wi-Fi enabled, not connected on the lab cable' } else { 'Wi-Fi off / not connected' }) -WarnOnly
+    }
 
     $dateText = ((Invoke-BoxShell $Address 'date') -join ' ').Trim()
     Add-Result 'CLOCK_DATE' ($dateText -ne '') $dateText
@@ -1404,10 +1455,12 @@ function Invoke-BoxVerification([string]$Address) {
     Add-Result 'ADGUARD_DNS_SPECIFIER' ($dnsSpec -eq 'dns.adguard-dns.com') $dnsSpec
 
     $dnsPing = (Invoke-BoxShell $Address 'ping -c 1 -W 3 dns.adguard-dns.com') -join "`n"
-    Add-Result 'DNS_VALIDATION' ($dnsPing -match '1 received') $(if ($dnsPing -match '1 received') { 'resolved and reachable' } else { 'ping did not confirm' }) -WarnOnly
+    $dnsOk = ($dnsPing -match '1 received')
+    Add-Result 'DNS_VALIDATION' $dnsOk $(if ($dnsOk) { 'resolved and reachable' } else { 'not reachable on the lab DNS link' }) -WarnOnly
     $adPing = (Invoke-BoxShell $Address 'ping -c 1 -W 3 doubleclick.net') -join "`n"
     $adBlocked = ($adPing -match 'unknown host|No address associated|Name or service not known|Network is unreachable')
-    Add-Result 'AD_BLOCKING' $adBlocked $(if ($adBlocked) { 'test ad host blocked' } else { 'test ad host resolved' }) -WarnOnly
+    $adDetail = if ($adBlocked -and $dnsOk) { 'test ad host blocked' } elseif ($adBlocked) { 'inconclusive (DNS unreachable on lab link)' } else { 'test ad host resolved' }
+    Add-Result 'AD_BLOCKING' ($adBlocked -and $dnsOk) $adDetail -WarnOnly
 
     Add-Result 'SLEEP_SCREEN_OFF_TIMEOUT' ((Get-BoxSetting $Address 'system' 'screen_off_timeout') -eq '2147483647') (Get-BoxSetting $Address 'system' 'screen_off_timeout')
     Add-Result 'SLEEP_STAY_ON' ((Get-BoxSetting $Address 'global' 'stay_on_while_plugged_in') -eq '7') (Get-BoxSetting $Address 'global' 'stay_on_while_plugged_in')
@@ -1460,8 +1513,20 @@ function Invoke-BoxVerification([string]$Address) {
     Start-Sleep -Seconds 2
     $homeShot = Join-Path $shotDir 'after-reboot-home.png'
     Add-Result 'SCREENSHOT_HOME' (Save-BoxScreenshot $Address $homeShot) 'screenshots/after-reboot-home.png'
-    Invoke-BoxShell $Address 'input keyevent --longpress KEYCODE_DPAD_CENTER' | Out-Null
-    Start-Sleep -Seconds 1
+    # A real touch hold opens CleanYourTV's tile menu (Replace / Move / Remove /
+    # App info). `input keyevent --longpress` only sends a quick click and
+    # launches the app instead, so long-press the second tile by coordinates.
+    $screenW = 1920
+    $screenH = 1080
+    $sizeMatch = [regex]::Match(((Invoke-BoxShell $Address 'wm size') -join ' '), '(\d+)x(\d+)')
+    if ($sizeMatch.Success) {
+        $screenW = [int]$sizeMatch.Groups[1].Value
+        $screenH = [int]$sizeMatch.Groups[2].Value
+    }
+    $tileX = [int][math]::Round($screenW * 0.39)
+    $tileY = [int][math]::Round($screenH * 0.77)
+    Invoke-BoxShell $Address "input touchscreen swipe $tileX $tileY $tileX $tileY 1400" | Out-Null
+    Start-Sleep -Milliseconds 900
     $tileShot = Join-Path $shotDir 'tile-menu.png'
     Add-Result 'SCREENSHOT_TILE_MENU' (Save-BoxScreenshot $Address $tileShot) 'screenshots/tile-menu.png'
     Invoke-BoxShell $Address 'input keyevent KEYCODE_BACK' | Out-Null
@@ -1544,6 +1609,26 @@ function Invoke-Stop {
     Write-Ok 'Stopped. The lab address and firewall rule are left in place; run cleanup to remove them.'
 }
 
+# GenieACS skips a SetParameterValues task when its cached value already equals
+# the task value, and then deletes the task as done. After an earlier unlock
+# (or if the box was reset) the cache can still say USBDebugging=true, so the
+# queued true never reaches the box. Reset the cached value to false for the
+# device with the newest setParameterValues task so the queued true is sent.
+# The device id stays inside mongosh; nothing personal is printed.
+function Reset-AcsUsbDebugCache {
+    if (-not $script:Docker) { $script:Docker = Get-DockerExe }
+    if (-not $script:Docker) { return $false }
+    $js = 'const t=db.tasks.find({name:"setParameterValues"}).sort({timestamp:-1}).limit(1).toArray()[0];if(!t){print("cache_reset=none");quit(0);}const r=db.devices.updateOne({_id:t.device,"Device.JioSTB.USB.USBDebugging._type":"xsd:boolean"},{$set:{"Device.JioSTB.USB.USBDebugging._value":false,"Device.JioSTB.USB.USBDebugging._writable":true}});print("cache_reset="+r.modifiedCount);'
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @(& $script:Docker exec genieacs-mongo mongosh --quiet genieacs --eval $js 2>$null)
+        return (($out | Out-String) -match 'cache_reset=')
+    }
+    catch { return $false }
+    finally { $ErrorActionPreference = $previous }
+}
+
 function Invoke-Unlock {
     if ($QueueOnly -and $WaitOnly) {
         Stop-WithError 'Use -QueueOnly or -WaitOnly, not both.'
@@ -1574,13 +1659,24 @@ function Invoke-Unlock {
                 Stop-WithError 'No box checked in. Is the stack running and the cable in the LAN port?'
             }
         }
-        Write-Ok "Box: $device"
+        $boxModel = 'unknown'
+        $parts = @($device -split '-')
+        if ($parts.Count -ge 3 -and $parts[1]) { $boxModel = $parts[1] }
+        Write-Ok "Box: $boxModel"
 
         Write-Step 'Clearing queued tasks that could fault ahead of ours'
         Write-Ok ((Invoke-Acs @('clear', '--url', $NbiUrl, '--device', $device) | Out-String).Trim())
 
         Write-Step 'Queuing the ADB task'
         Write-Ok ((Invoke-Acs @('queue', '--url', $NbiUrl, '--device', $device) | Out-String).Trim())
+
+        Write-Step 'Resetting the cached ADB flag so the queued task is delivered'
+        if (Reset-AcsUsbDebugCache) {
+            Write-Ok 'Cached ADB flag reset; the queued task will be sent at the next boot'
+        }
+        else {
+            Write-Note 'Could not reset the GenieACS cache; the task is skipped if the box is already cached as USBDebugging=true.'
+        }
 
         Write-Step 'Restarting the ACS so it reloads the task queue'
         Invoke-Docker @('restart', 'genieacs') | Out-Null
@@ -1709,14 +1805,24 @@ function Invoke-Clean {
             'android.permission.WRITE_SECURE_SETTINGS')) {
         Invoke-BoxShell $address "pm grant com.gathin.tvhome $permission" | Out-Null
     }
+    $autoOps = @()
     foreach ($op in @('AUTO_START', 'APP_AUTO_START')) {
+        $probe = ((Invoke-BoxShell $address "appops get com.gathin.tvhome $op") -join ' ')
+        if ($probe -match 'Unknown operation') {
+            $autoOps += "$op (not defined)"
+            continue
+        }
         Invoke-BoxShell $address "appops set com.gathin.tvhome $op allow" | Out-Null
+        $autoOps += $op
     }
     Invoke-BoxShell $address 'appops write-settings' | Out-Null
     Invoke-BoxShell $address 'cmd notification allow_listener com.gathin.tvhome/.GuardRevival' | Out-Null
     Invoke-BoxShell $address 'settings put secure user_setup_complete 1' | Out-Null
     Invoke-BoxShell $address 'settings put secure tv_user_setup_complete 1' | Out-Null
-    Write-Ok 'Location, WRITE_SECURE_SETTINGS, AUTO_START and GuardRevival granted'
+    Write-Ok 'Location, WRITE_SECURE_SETTINGS and GuardRevival granted'
+    if ($autoOps -match 'not defined') {
+        Write-Note ('Auto-start appops: ' + ($autoOps -join ', '))
+    }
 
     Write-Step 'Starting CleanYourTV before removing the stock launcher'
     Invoke-BoxShell $address 'am start -W -n com.gathin.tvhome/.MainActivity' | Out-Null

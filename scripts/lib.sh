@@ -477,6 +477,17 @@ docker_run() {
   fi
 }
 
+# GenieACS skips a SetParameterValues task when its cached value already equals
+# the task value, and then deletes the task as done. After an earlier unlock
+# (or if the box was reset) the cache can still say USBDebugging=true, so the
+# queued true never reaches the box. Reset the cached value to false for the
+# device with the newest setParameterValues task so the queued true is sent.
+# The device id stays inside mongosh; nothing personal is printed.
+reset_usbdebug_cache() {
+  local js='const t=db.tasks.find({name:"setParameterValues"}).sort({timestamp:-1}).limit(1).toArray()[0];if(!t){print("cache_reset=none");quit(0);}const r=db.devices.updateOne({_id:t.device,"Device.JioSTB.USB.USBDebugging._type":"xsd:boolean"},{$set:{"Device.JioSTB.USB.USBDebugging._value":false,"Device.JioSTB.USB.USBDebugging._writable":true}});print("cache_reset="+r.modifiedCount);'
+  docker_run exec genieacs-mongo mongosh --quiet genieacs --eval "$js" </dev/null 2>/dev/null | grep -q '^cache_reset='
+}
+
 # Docker Compose can be the v2 plugin (`docker compose`) or the standalone
 # binary (`docker-compose`), which is what a Homebrew setup often gives you.
 compose_cmd() {

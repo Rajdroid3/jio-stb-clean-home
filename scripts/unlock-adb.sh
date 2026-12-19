@@ -64,13 +64,19 @@ if [ "$WAIT_ONLY" -eq 0 ]; then
       die "No box checked in. Is the stack running and the cable in the LAN port?"
     }
   fi
-  info "Box: $DEVICE"
+  box_model="$(printf '%s' "$DEVICE" | cut -d- -f2)"
+  info "Box: ${box_model:-unknown}"
 
   info "Clearing queued tasks that could fault ahead of ours"
   "$PY" "$ACS" clear --url "$NBI_URL" --device "$DEVICE"
 
   info "Queuing Device.JioSTB.USB.USBDebugging=true"
   "$PY" "$ACS" queue --url "$NBI_URL" --device "$DEVICE"
+
+  info "Resetting the cached ADB flag so the queued task is delivered"
+  if ! reset_usbdebug_cache; then
+    warn "Could not reset the GenieACS cache; the task is skipped if the box is already cached as USBDebugging=true."
+  fi
 
   info "Restarting the ACS so it reloads the task queue"
   # The task is in MongoDB, so a failed restart must not abort the unlock: the

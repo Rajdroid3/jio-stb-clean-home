@@ -61,13 +61,25 @@ for perm in \
   android.permission.WRITE_SECURE_SETTINGS; do
   box_shell "$TARGET" "pm grant com.gathin.tvhome $perm" >/dev/null 2>&1 || true
 done
-box_shell "$TARGET" 'appops set com.gathin.tvhome AUTO_START allow' >/dev/null 2>&1 || true
-box_shell "$TARGET" 'appops set com.gathin.tvhome APP_AUTO_START allow' >/dev/null 2>&1 || true
 box_shell "$TARGET" 'appops write-settings' >/dev/null 2>&1 || true
 box_shell "$TARGET" 'cmd notification allow_listener com.gathin.tvhome/.GuardRevival' >/dev/null 2>&1 || true
 box_set "$TARGET" secure user_setup_complete 1
 box_set "$TARGET" secure tv_user_setup_complete 1
-ok "Location, WRITE_SECURE_SETTINGS, AUTO_START and GuardRevival granted"
+auto_ops=''
+for op in AUTO_START APP_AUTO_START; do
+  probe="$(box_shell "$TARGET" "appops get com.gathin.tvhome $op" 2>/dev/null | tr -d '\r' || true)"
+  if printf '%s' "$probe" | grep 'Unknown operation' >/dev/null; then
+    auto_ops="${auto_ops:+$auto_ops, }$op (not defined)"
+    continue
+  fi
+  box_shell "$TARGET" "appops set com.gathin.tvhome $op allow" >/dev/null 2>&1 || true
+  auto_ops="${auto_ops:+$auto_ops, }$op"
+done
+box_shell "$TARGET" 'appops write-settings' >/dev/null 2>&1 || true
+ok "Location, WRITE_SECURE_SETTINGS and GuardRevival granted"
+if printf '%s' "$auto_ops" | grep 'not defined' >/dev/null; then
+  info "Auto-start appops: $auto_ops"
+fi
 
 info "Starting CleanYourTV before removing the stock launcher"
 box_shell "$TARGET" 'am start -W -n com.gathin.tvhome/.MainActivity' >/dev/null 2>&1 || true

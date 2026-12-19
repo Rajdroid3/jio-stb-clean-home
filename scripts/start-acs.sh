@@ -32,7 +32,7 @@ sleep 1
 cd "$GUIDE_DIR"
 umask 022
 PY="$(py_bin)"
-nohup "$PY" -u eth_server.py > eth_server.log 2>&1 &
+nohup "$PY" -X utf8 -u eth_server.py > eth_server.log 2>&1 &
 echo $! > eth_server.pid
 sleep 3
 
