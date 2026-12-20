@@ -1811,6 +1811,10 @@ function Invoke-Unlock {
             Stop-WithError 'ADB did not open. See README.md#troubleshooting (the box may have missed the Inform).'
         }
         Write-Ok 'Port 5555 is open'
+        # Give Android TV SystemUI/Home time to finish loading so the
+        # 'Allow USB debugging?' dialog is not swallowed during boot.
+        Write-Step 'Waiting 12s for TV home screen to settle before connecting'
+        Start-Sleep -Seconds 12
     }
 
     Write-Step 'Connecting'

@@ -103,7 +103,9 @@ if [ "$WAIT_ONLY" -eq 0 ]; then
   fi
 fi
 
+WAS_CLOSED=0
 if ! wait_for_port "$STB_IP" 5555 2; then
+  WAS_CLOSED=1
   echo
   echo "  ------------------------------------------------------------------"
   echo "   COLD-BOOT THE BOX NOW"
@@ -119,6 +121,12 @@ if ! wait_for_port "$STB_IP" 5555 "$WAIT"; then
   die "ADB did not open. See README.md#troubleshooting (the box may have missed the Inform)."
 fi
 ok "Port 5555 is open"
+if [ "$WAS_CLOSED" -eq 1 ]; then
+  # Give Android TV SystemUI/Home time to finish loading so the
+  # 'Allow USB debugging?' dialog is not swallowed during boot.
+  info "Waiting 12s for TV home screen to settle before connecting"
+  sleep 12
+fi
 
 info "Connecting"
 state="$(adb_connect "$TARGET" || true)"
