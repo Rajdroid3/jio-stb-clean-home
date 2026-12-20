@@ -106,6 +106,23 @@ box_set() {
   box_shell "$target" "settings put $ns $key $value" >/dev/null 2>&1 || true
 }
 
+# JHS-series (JioOS 2.0) boxes differ from JMS boxes: the TR-069 client marked
+# with the jhs_keep role re-opens ADB :5555 on every cold boot from
+# persist.iwedia.tr.adb.state, so uninstalling it locks ADB out after the next
+# reboot. Never remove it there.
+is_jhs_box() {
+  local target="$1" model build
+  model="$(box_shell "$target" 'getprop ro.product.model' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  build="$(box_shell "$target" 'getprop ro.build.display.id' 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  printf '%s %s\n' "$model" "$build" | grep -qiE 'jhs|jhcs'
+}
+
+jhs_protected_pkg() {
+  local keep
+  keep="$(pkg_with_role core jhs_keep | head -n 1)"
+  [ -n "$keep" ] && [ "$1" = "$keep" ]
+}
+
 # Stable per-unit backup folder name from model + build (never the serial).
 box_unit_key() {
   local target="$1" model build key

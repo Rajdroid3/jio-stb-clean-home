@@ -180,7 +180,7 @@ the same commands it runs, so you can follow along or take over at any point.
 | `JMSC200A` | 11 | `25.1.23` | ✅ | ✅ persists across reboots |
 | `JMSD200A` | 11 | `25.1.9`  | ✅ | ✅ persists across reboots |
 | `JMSK200A` | 11 | not tested | likely works | likely the same as `JMSC200A` |
-| `JHSC200` (JHS / JioOS 2.0) | — | unlock tested | needs `start --jhs` (forged eMudhra chain, see [NOTICE.md](NOTICE.md)) | pending test |
+| `JHSC200` (JHS / JioOS 2.0) | — | unlock tested | needs `start --jhs` (forged eMudhra chain, see [NOTICE.md](NOTICE.md)); keeps `com.jio.tr069client` so ADB `:5555` returns on cold boot | pending test |
 | Other families | — | — | ❌ unsupported | different certificate chain |
 
 Check yours before you start: **Settings → About**, or the label on the bottom.

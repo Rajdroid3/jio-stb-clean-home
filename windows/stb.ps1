@@ -1050,6 +1050,20 @@ function Get-BoxBackupDir([string]$Address) {
     }
 }
 
+# JHS-series (JioOS 2.0) boxes re-open ADB :5555 on every cold boot from the
+# TR-069 client marked with the jhs_keep role (persist.iwedia.tr.adb.state).
+# Never remove it there.
+function Test-JhsBox([string]$Address) {
+    $model = ((Invoke-BoxShell $Address 'getprop ro.product.model') -join '').Trim()
+    $build = ((Invoke-BoxShell $Address 'getprop ro.build.display.id') -join '').Trim()
+    return ("$model $build" -match '(?i)jhs|jhcs')
+}
+
+function Test-JhsProtectedPackage([string]$Package) {
+    $protected = @(Get-BoxPackagesByRole 'core' 'jhs_keep') | Select-Object -First 1
+    return ([bool]$protected -and $Package -eq $protected)
+}
+
 function Get-LatestBackupDir {
     if (-not (Test-Path $BackupRoot)) { return $null }
     $dirs = @(Get-ChildItem -Path $BackupRoot -Directory -ErrorAction SilentlyContinue |
@@ -1499,8 +1513,16 @@ function Invoke-BoxVerification([string]$Address) {
 
     $stockSettings = @(Get-BoxPackagesByRole 'disable' 'stock_settings') | Select-Object -First 1
     if ($stockSettings) {
-        $disabledList = (Invoke-BoxShell $Address 'pm list packages -d') -join "`n"
-        Add-Result 'STOCK_SETTINGS_DISABLED' ($disabledList -match ("package:" + [regex]::Escape($stockSettings))) $stockSettings
+        $allPkgs = @(Invoke-BoxShell $Address 'pm list packages' |
+            Where-Object { $_ -match '^package:' } |
+            ForEach-Object { $_.Substring(8).Trim() })
+        if ($allPkgs -notcontains $stockSettings) {
+            Add-Result 'STOCK_SETTINGS_DISABLED' $true "$stockSettings (not installed)"
+        }
+        else {
+            $disabledList = (Invoke-BoxShell $Address 'pm list packages -d') -join "`n"
+            Add-Result 'STOCK_SETTINGS_DISABLED' ($disabledList -match ("package:" + [regex]::Escape($stockSettings))) $stockSettings
+        }
     }
     $settingsResolve = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.settings.SETTINGS') | Select-Object -Last 1)
     $wifiResolve = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.settings.WIFI_SETTINGS') | Select-Object -Last 1)
@@ -1567,12 +1589,18 @@ function Invoke-BoxVerification([string]$Address) {
     Add-Result 'KEEP_SERVICES' ($keepMissing.Count -eq 0) $(if ($keepMissing.Count -eq 0) { "$($keep.Count) preserved" } else { 'missing: ' + ($keepMissing -join ', ') })
 
     $removed = @()
+    $jhs = Test-JhsBox $Address
     foreach ($group in @('core', 'ott')) {
         foreach ($pkg in @(Get-BoxPackages $group)) {
+            if ($jhs -and (Test-JhsProtectedPackage $pkg)) { continue }
             if ($before -contains $pkg -and $now -contains $pkg) { $removed += $pkg }
         }
     }
-    Add-Result 'UNINSTALLED_PACKAGES' ($removed.Count -eq 0) $(if ($removed.Count -eq 0) { 'all targeted packages removed' } else { 'still present: ' + ($removed -join ', ') })
+    $removedDetail = if ($removed.Count -eq 0) {
+        if ($jhs) { 'all targeted packages removed (JHS keeps the TR-069 client)' } else { 'all targeted packages removed' }
+    }
+    else { 'still present: ' + ($removed -join ', ') }
+    Add-Result 'UNINSTALLED_PACKAGES' ($removed.Count -eq 0) $removedDetail
 
     $appsRoot = $AppsDir
     if (-not $appsRoot) { $appsRoot = $env:APPS_DIR }
@@ -2282,8 +2310,13 @@ function Invoke-Clean {
     if ($uninstallPackages.Count -eq 0) {
         Stop-WithError "No core or ott packages in $PackagesFile"
     }
+    $jhs = Test-JhsBox $address
+    if ($jhs) {
+        Write-Note 'JHS-series box: keeping the TR-069 client (jhs_keep role); it re-opens ADB :5555 on every cold boot'
+    }
     $removed = 0
     foreach ($package in $uninstallPackages) {
+        if ($jhs -and (Test-JhsProtectedPackage $package)) { continue }
         $out = (Invoke-BoxShell $address "pm uninstall --user 0 $package") -join ' '
         if ($out -match 'Success') { $removed++ }
         Invoke-BoxShell $address "am force-stop $package" | Out-Null

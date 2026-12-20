@@ -32,6 +32,9 @@ build="$(box_shell "$TARGET" 'getprop ro.build.display.id' 2>/dev/null | tr -d '
 model="$(box_trim "$model")"
 build="$(box_trim "$build")"
 
+JHS=0
+if is_jhs_box "$TARGET"; then JHS=1; fi
+
 PASS=0
 WARN=0
 FAIL=0
@@ -151,10 +154,14 @@ result TVHOME_CONFIG "$config_ok" "$config_detail"
 # Stock settings and pills
 stock_settings="$(pkg_with_role disable stock_settings | head -n 1)"
 if [ -n "$stock_settings" ]; then
-  disabled_list="$(sh_out 'pm list packages -d')"
-  stock_disabled=0
-  case "$disabled_list" in *"package:$stock_settings"*) stock_disabled=1 ;; esac
-  result STOCK_SETTINGS_DISABLED "$stock_disabled" "$stock_settings"
+  if sh_out 'pm list packages' | grep -qx "package:$stock_settings"; then
+    disabled_list="$(sh_out 'pm list packages -d')"
+    stock_disabled=0
+    case "$disabled_list" in *"package:$stock_settings"*) stock_disabled=1 ;; esac
+    result STOCK_SETTINGS_DISABLED "$stock_disabled" "$stock_settings"
+  else
+    result STOCK_SETTINGS_DISABLED 1 "$stock_settings (not installed)"
+  fi
 fi
 
 settings_resolve="$(sh_out 'cmd package resolve-activity --brief -a android.settings.SETTINGS' | tail -n 1)"
@@ -265,13 +272,16 @@ if [ -f "$before_file" ]; then
 
   still_present=""
   for p in $(pkg_list core) $(pkg_list ott); do
+    if [ "$JHS" -eq 1 ] && jhs_protected_pkg "$p"; then continue; fi
     if printf '%s\n' "$before_pkgs" | grep -x "$p" >/dev/null \
       && printf '%s\n' "$now_pkgs" | grep -x "$p" >/dev/null; then
       still_present="${still_present:+$still_present, }$p"
     fi
   done
+  removed_detail="all targeted packages removed"
+  if [ "$JHS" -eq 1 ]; then removed_detail="all targeted packages removed (JHS keeps the TR-069 client)"; fi
   result UNINSTALLED_PACKAGES "$([ -z "$still_present" ] && echo 1 || echo 0)" \
-    "$([ -z "$still_present" ] && echo 'all targeted packages removed' || echo "still present: $still_present")"
+    "$([ -z "$still_present" ] && echo "$removed_detail" || echo "still present: $still_present")"
 else
   result UNINSTALLED_PACKAGES 1 'no baseline (packages_before.txt missing)'
 fi

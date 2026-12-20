@@ -24,6 +24,12 @@ if [ -z "$TARGET" ]; then
 fi
 TARGET="$(resolve_adb_target "$TARGET")"
 
+JHS=0
+if is_jhs_box "$TARGET"; then
+  JHS=1
+  info "JHS-series box: keeping the TR-069 client (jhs_keep role); it re-opens ADB :5555 on every cold boot"
+fi
+
 info "Uninstalling Jio bloat, OTA/telemetry, command-push and OTT apps for user 0"
 
 STOCK_LAUNCHER="$(pkg_with_role core stock_launcher | head -n 1)"
@@ -36,6 +42,10 @@ removed=0
 for p in $(pkg_list core) $(pkg_list ott); do
   if [ "$p" = "$STOCK_LAUNCHER" ] && [ "$CLEAN_HOME_INSTALLED" != yes ]; then
     warn "Skipping $p: install CleanYourTV first (bash scripts/install-launcher.sh $TARGET)"
+    continue
+  fi
+  if [ "$JHS" -eq 1 ] && jhs_protected_pkg "$p"; then
+    warn "Keeping $p on JHS: it re-opens ADB :5555 on every cold boot"
     continue
   fi
   out="$(box_shell "$TARGET" "pm uninstall --user 0 $p" 2>/dev/null | tr -d '\r' || true)"

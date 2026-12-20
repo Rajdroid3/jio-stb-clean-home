@@ -13,7 +13,8 @@
 # keep    never removed: preserved hardware/TV services and Netflix
 #
 # Roles are stable handles for scripts (for example the stock launcher to
-# restore and the stock settings app to disable).
+# restore, the stock settings app to disable, and the package JHS-series boxes
+# must keep because it re-opens ADB on every cold boot).
 #
 # `restore` reinstalls/re-enables every package in core, ott and disable.
 
@@ -23,7 +24,7 @@ core     com.iwedia.updateservice
 core     com.iwedia.pvodupdateservice
 core     com.iwedia.updatercuotaservice
 core     com.jio.media.stb.ondemand.patchwall
-core     com.jio.tr069client
+core     com.jio.tr069client                   jhs_keep
 core     com.jio.httpupdate
 core     com.jio.usbupdate
 core     com.jio.store

@@ -26,7 +26,7 @@ PKG_RE = re.compile(
 )
 
 GROUPS = ("core", "ott", "disable", "keep")
-ROLE_GROUP = {"stock_launcher": "core", "stock_settings": "disable"}
+ROLE_GROUP = {"stock_launcher": "core", "stock_settings": "disable", "jhs_keep": "core"}
 APP_PKG_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")
 APK_RE = re.compile(r"^[A-Za-z0-9._-]+\.apk$")
 PERM_RE = re.compile(r"^android\.permission\.[A-Z0-9_]+$")

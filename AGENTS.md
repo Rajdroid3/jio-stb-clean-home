@@ -269,8 +269,10 @@ Say one action at a time. Wait for confirmation before continuing.
 - A per-unit backup and rollback script exist under
   `.state/backups/<model>-<build>/` (never named from the serial).
 - Every package in the `core` and `ott` groups of `packages.txt` is
-  uninstalled for user 0, and the `disable` group (`stock_settings`) is
-  disabled for user 0 so Wi-Fi and Settings open stock Android TV Settings.
+  uninstalled for user 0 (on JHS-series boxes `com.jio.tr069client` stays
+  installed because it keeps ADB alive across cold boots), and the `disable`
+  group (`stock_settings`) is disabled for user 0 so Wi-Fi and Settings open
+  stock Android TV Settings.
 - `ota_disable_automatic_update=1`, `adb_enabled=1` and
   `development_settings_enabled=1` persist across reboots without the local ACS.
 - AdGuard Private DNS is set (`private_dns_mode=hostname`,
@@ -444,7 +446,10 @@ The clean step does all of this itself, in order:
    locks `com.gathin.tvhome/.MainActivity` as Home and binds `HomeKeyService` +
    `InputKeyService`.
 3. Uninstalls every `core` and `ott` package in `packages.txt` for user 0 with
-   `pm uninstall --user 0` (Netflix and `keep` packages are untouched).
+   `pm uninstall --user 0` (Netflix and `keep` packages are untouched). On
+   JHS-series boxes `com.jio.tr069client` is deliberately kept: it re-opens ADB
+   `:5555` on every cold boot from `persist.iwedia.tr.adb.state=1`, so removing
+   it would lock ADB out after the next reboot.
 4. Disables the `disable` group with `pm disable-user --user 0` so Wi-Fi and
    Settings open stock `com.android.tv.settings`.
 5. Sets `ota_disable_automatic_update=1`, `adb_enabled=1`,
@@ -497,7 +502,7 @@ Then tell the user to move the cable back to the router.
 | `JMSC200A` | Tested, firmware `25.1.23`. Clean result is persistent; Developer Options + ADB (`development_settings_enabled=1`, `adb_enabled=1`) persist across reboots without the ACS. |
 | `JMSD200A` | Tested, firmware `25.1.9`. Same result; persistent Developer Options + ADB verified across reboots without the ACS. Also rejects `Device.JioSTB.FOTA.*` and `Device.JioSTB.USB.DebugValidityDate` with `9007`; queue only `USBDebugging`. |
 | `JMSK200A` | Listed as supported upstream, **not tested**. Expect the `JMSC200A` path. |
-| `JHSC200` (JHS / JioOS 2.0, e.g. `JHSC200V5`) | Needs `start --jhs` (Windows: `start -Jhs`) so the helper serves the forged eMudhra chain; see `NOTICE.md`. Then the same loop. Queue only `USBDebugging` first; only if port 5555 stays closed, ask the user before adding `DebugValidityDate` like upstream does. |
+| `JHSC200` (JHS / JioOS 2.0, e.g. `JHSC200V5`) | Needs `start --jhs` (Windows: `start -Jhs`) so the helper serves the forged eMudhra chain; see `NOTICE.md`. Then the same loop. **Never uninstall/disable `com.jio.tr069client` on JHS** — it re-opens ADB `:5555` on every cold boot from `persist.iwedia.tr.adb.state=1`; `clean`/`verify` skip it automatically on JHS. Queue only `USBDebugging` first; only if port 5555 stays closed, ask the user before adding `DebugValidityDate` like upstream does. Firmware `11.4.5+` removes the eMudhra root CAs and blocks this path. |
 | Other families | Different certificate chain. **Stop** and tell the user it is unsupported. |
 
 `next` prints `MODEL=` once ADB is connected. Before ADB exists, the model is on
