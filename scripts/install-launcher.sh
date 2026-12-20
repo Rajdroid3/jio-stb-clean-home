@@ -95,9 +95,7 @@ info "Locking CleanYourTV as Home and binding HomeKeyService + InputKeyService"
 box_shell "$TARGET" 'pm enable com.gathin.tvhome' >/dev/null 2>&1 || true
 box_shell "$TARGET" 'cmd package set-home-activity --user 0 com.gathin.tvhome/.MainActivity' >/dev/null 2>&1 || true
 box_shell "$TARGET" 'cmd package compile -m speed -f com.gathin.tvhome' >/dev/null 2>&1 || true
-box_shell "$TARGET" \
-  'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' \
-  >/dev/null 2>&1 || true
+bind_clean_home_accessibility "$TARGET"
 box_shell "$TARGET" 'settings put secure accessibility_enabled 1' >/dev/null 2>&1 || true
 box_shell "$TARGET" 'settings put secure screensaver_components com.gathin.tvhome/.ClockDream' >/dev/null 2>&1 || true
 box_shell "$TARGET" 'settings put secure screensaver_enabled 1' >/dev/null 2>&1 || true

@@ -117,6 +117,28 @@ is_jhs_box() {
   printf '%s %s\n' "$model" "$build" | grep -qiE 'jhs|jhcs'
 }
 
+# Add CleanYourTV's accessibility services without dropping existing vendor
+# services (JHS keeps its LED/key monitor service in the same setting).
+bind_clean_home_accessibility() {
+  local target="$1" current kept entry merged old_ifs
+  current="$(box_setting "$target" secure enabled_accessibility_services | tr -d '\r' | tail -n 1 || true)"
+  current="$(box_trim "$current")"
+  kept=""
+  old_ifs="$IFS"
+  IFS=':'
+  for entry in $current; do
+    [ -n "$entry" ] || continue
+    case "$entry" in
+      null) continue ;;
+      com.gathin.tvhome/.HomeKeyService|com.gathin.tvhome/com.gathin.tvhome.HomeKeyService|com.gathin.tvhome/.InputKeyService|com.gathin.tvhome/com.gathin.tvhome.InputKeyService) continue ;;
+    esac
+    kept="${kept:+$kept:}$entry"
+  done
+  IFS="$old_ifs"
+  merged="${kept:+$kept:}com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService"
+  box_shell "$target" "settings put secure enabled_accessibility_services '$merged'" >/dev/null 2>&1 || true
+}
+
 jhs_protected_pkg() {
   local keep
   keep="$(pkg_with_role core jhs_keep | head -n 1)"
@@ -755,7 +777,7 @@ PY
   box_shell "$target" 'am force-stop com.gathin.tvhome' >/dev/null 2>&1 || true
   # Android clears a package's accessibility services on force-stop, so
   # re-bind HomeKeyService + InputKeyService right after reloading config.json.
-  box_shell "$target" 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' >/dev/null 2>&1 || true
+  bind_clean_home_accessibility "$target"
   box_shell "$target" 'settings put secure accessibility_enabled 1' >/dev/null 2>&1 || true
   box_shell "$target" 'am start -W -n com.gathin.tvhome/.MainActivity' >/dev/null 2>&1 || true
   ok "Homescreen keeps: ${dock_csv//,/, }"

@@ -1031,6 +1031,18 @@ function Get-BoxSetting([string]$Address, [string]$Namespace, [string]$Key) {
     return ([string]$value).Trim()
 }
 
+function Set-CleanHomeAccessibility([string]$Address) {
+    $current = Get-BoxSetting $Address 'secure' 'enabled_accessibility_services'
+    $kept = @()
+    foreach ($entry in @(([string]$current) -split ':')) {
+        if ([string]::IsNullOrWhiteSpace($entry) -or $entry -eq 'null') { continue }
+        if ($entry -match '^com\.gathin\.tvhome/(?:\.HomeKeyService|\.InputKeyService|com\.gathin\.tvhome\.HomeKeyService|com\.gathin\.tvhome\.InputKeyService)$') { continue }
+        $kept += $entry
+    }
+    $kept += @('com.gathin.tvhome/.HomeKeyService', 'com.gathin.tvhome/.InputKeyService')
+    Invoke-BoxShell $Address ("settings put secure enabled_accessibility_services '" + ($kept -join ':') + "'") | Out-Null
+}
+
 function Set-BoxSetting([string]$Address, [string]$Namespace, [string]$Key, [string]$Value) {
     Invoke-BoxShell $Address "settings put $Namespace $Key $Value" | Out-Null
 }
@@ -1467,8 +1479,10 @@ function Invoke-BoxVerification([string]$Address) {
 
     $a11y = Get-BoxSetting $Address 'secure' 'enabled_accessibility_services'
     $a11yOn = Get-BoxSetting $Address 'secure' 'accessibility_enabled'
-    $hasHomeKey = ($a11y -match 'com\.gathin\.tvhome/\.HomeKeyService')
-    $hasInputKey = ($a11y -match 'com\.gathin\.tvhome/\.InputKeyService')
+    # Android may store either the short (pkg/.Service) or expanded
+    # (pkg/pkg.Service) component form, and JHS keeps extra vendor services.
+    $hasHomeKey = ($a11y -match 'com\.gathin\.tvhome/(?:\.HomeKeyService|com\.gathin\.tvhome\.HomeKeyService)')
+    $hasInputKey = ($a11y -match 'com\.gathin\.tvhome/(?:\.InputKeyService|com\.gathin\.tvhome\.InputKeyService)')
     Add-Result 'HOME_KEY_SERVICE' $hasHomeKey $a11y
     Add-Result 'INPUT_KEY_SERVICE' $hasInputKey $a11y
     Add-Result 'ACCESSIBILITY_ENABLED' ($a11yOn -eq '1') $a11yOn
@@ -1534,6 +1548,13 @@ function Invoke-BoxVerification([string]$Address) {
     if ($null -eq $wifiResolve) { $wifiResolve = '' }
     $settingsResolve = ([string]$settingsResolve).Trim()
     $wifiResolve = ([string]$wifiResolve).Trim()
+    if (-not $wifiResolve -or $wifiResolve -match 'No activity found') {
+        # Android TV Settings routes Wi-Fi through its Network screen; JHS
+        # builds do not register the plain WIFI_SETTINGS intent.
+        $wifiResolve = ((Invoke-BoxShell $Address 'cmd package resolve-activity --brief -a android.settings.WIFI_ADD_NETWORKS') | Select-Object -Last 1)
+        if ($null -eq $wifiResolve) { $wifiResolve = '' }
+        $wifiResolve = ([string]$wifiResolve).Trim()
+    }
     Add-Result 'SETTINGS_PILL' ($settingsResolve -match '^com\.android\.tv\.settings/') $settingsResolve
     Add-Result 'WIFI_PILL' ($wifiResolve -match '^com\.android\.tv\.settings/') $wifiResolve
 
@@ -1984,7 +2005,7 @@ function Set-CleanHomeApps([string]$Address) {
     Invoke-BoxShell $Address 'am force-stop com.gathin.tvhome' | Out-Null
     # Android clears a package's accessibility services on force-stop, so
     # re-bind HomeKeyService + InputKeyService right after reloading config.json.
-    Invoke-BoxShell $Address 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' | Out-Null
+    Set-CleanHomeAccessibility $Address
     Invoke-BoxShell $Address 'settings put secure accessibility_enabled 1' | Out-Null
     Invoke-BoxShell $Address 'am start -W -n com.gathin.tvhome/.MainActivity' | Out-Null
     Write-Ok "Homescreen keeps: $($dockApps -join ', ') ($($hiddenApps.Count) hidden)"
@@ -2341,7 +2362,7 @@ function Invoke-Clean {
     Write-Step 'Locking CleanYourTV as Home and binding HomeKeyService + InputKeyService'
     Invoke-BoxShell $address 'pm enable com.gathin.tvhome' | Out-Null
     Invoke-BoxShell $address 'cmd package set-home-activity --user 0 com.gathin.tvhome/.MainActivity' | Out-Null
-    Invoke-BoxShell $address 'settings put secure enabled_accessibility_services com.gathin.tvhome/.HomeKeyService:com.gathin.tvhome/.InputKeyService' | Out-Null
+    Set-CleanHomeAccessibility $address
     Invoke-BoxShell $address 'settings put secure accessibility_enabled 1' | Out-Null
     Invoke-BoxShell $address 'settings put secure screensaver_components com.gathin.tvhome/.ClockDream' | Out-Null
     Invoke-BoxShell $address 'settings put secure screensaver_enabled 1' | Out-Null

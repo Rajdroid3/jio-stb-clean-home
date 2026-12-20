@@ -90,8 +90,14 @@ a11y_on="$(box_setting "$TARGET" secure accessibility_enabled)"
 a11y_on="$(box_trim "$a11y_on")"
 home_key_ok=0
 input_key_ok=0
-case "$a11y" in *com.gathin.tvhome/.HomeKeyService*) home_key_ok=1 ;; esac
-case "$a11y" in *com.gathin.tvhome/.InputKeyService*) input_key_ok=1 ;; esac
+# Android may store either the short (pkg/.Service) or expanded
+# (pkg/pkg.Service) component form, and JHS keeps extra vendor services.
+case "$a11y" in
+  *com.gathin.tvhome/.HomeKeyService*|*com.gathin.tvhome/com.gathin.tvhome.HomeKeyService*) home_key_ok=1 ;;
+esac
+case "$a11y" in
+  *com.gathin.tvhome/.InputKeyService*|*com.gathin.tvhome/com.gathin.tvhome.InputKeyService*) input_key_ok=1 ;;
+esac
 result HOME_KEY_SERVICE "$home_key_ok" "$a11y"
 result INPUT_KEY_SERVICE "$input_key_ok" "$a11y"
 result ACCESSIBILITY_ENABLED "$([ "$a11y_on" = 1 ] && echo 1 || echo 0)" "${a11y_on:-empty}"
@@ -172,6 +178,12 @@ result SETTINGS_PILL "$settings_ok" "${settings_resolve:-empty}"
 
 wifi_resolve="$(sh_out 'cmd package resolve-activity --brief -a android.settings.WIFI_SETTINGS' | tail -n 1)"
 wifi_resolve="$(box_trim "$wifi_resolve")"
+if [ -z "$wifi_resolve" ] || [ "$wifi_resolve" = "No activity found" ]; then
+  # Android TV Settings routes Wi-Fi through its Network screen; JHS builds
+  # do not register the plain WIFI_SETTINGS intent.
+  wifi_resolve="$(sh_out 'cmd package resolve-activity --brief -a android.settings.WIFI_ADD_NETWORKS' | tail -n 1)"
+  wifi_resolve="$(box_trim "$wifi_resolve")"
+fi
 wifi_ok=0
 case "$wifi_resolve" in com.android.tv.settings/*) wifi_ok=1 ;; esac
 result WIFI_PILL "$wifi_ok" "${wifi_resolve:-empty}"
