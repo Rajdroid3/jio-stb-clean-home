@@ -3,11 +3,14 @@
 #
 #   bash scripts/unlock-adb.sh [--device DEVICE_ID] [--stb-ip 192.168.10.2] [--wait 360]
 #   bash scripts/unlock-adb.sh --queue    queue the task, then stop and tell you to reboot
+#   bash scripts/unlock-adb.sh --queue --jhs  also extend USB.DebugValidityDate (JHS boxes)
 #   bash scripts/unlock-adb.sh --wait-only  skip queueing, just wait for port 5555 and connect
 #
 # Run this while the box is on the direct cable and the ACS stack is up.
 # It queues ONE task (USBDebugging=true), clears anything that could fault
 # ahead of it, restarts the ACS, then asks you to cold-boot the box.
+# On a JHS box whose USB.DebugValidityDate has expired, add --jhs (after asking
+# the user) to also queue Device.JioSTB.USB.DebugValidityDate=2037-01-01T00:00:00.000Z.
 #
 # --queue / --wait-only let an agent split the blocking part: queue, tell the user to
 # power-cycle, then wait. They are also safe to run by hand.
@@ -21,6 +24,7 @@ DEVICE=""
 WAIT=360
 QUEUE_ONLY=0
 WAIT_ONLY=0
+JHS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --device) DEVICE="$2"; shift 2 ;;
@@ -28,6 +32,7 @@ while [ $# -gt 0 ]; do
     --wait)   WAIT="$2"; shift 2 ;;
     --queue|--queue-only) QUEUE_ONLY=1; shift ;;
     --wait-only) WAIT_ONLY=1; shift ;;
+    --jhs) JHS=1; shift ;;
     -h|--help)
       usage_block "$0"; exit 0 ;;
     *) die "Unknown argument: $1" ;;
@@ -70,8 +75,13 @@ if [ "$WAIT_ONLY" -eq 0 ]; then
   info "Clearing queued tasks that could fault ahead of ours"
   "$PY" "$ACS" clear --url "$NBI_URL" --device "$DEVICE"
 
-  info "Queuing Device.JioSTB.USB.USBDebugging=true"
-  "$PY" "$ACS" queue --url "$NBI_URL" --device "$DEVICE"
+  if [ "$JHS" -eq 1 ]; then
+    info "Queuing Device.JioSTB.USB.USBDebugging=true + Device.JioSTB.USB.DebugValidityDate=2037-01-01T00:00:00.000Z (JHS)"
+    "$PY" "$ACS" queue --url "$NBI_URL" --device "$DEVICE" --jhs
+  else
+    info "Queuing Device.JioSTB.USB.USBDebugging=true"
+    "$PY" "$ACS" queue --url "$NBI_URL" --device "$DEVICE"
+  fi
 
   info "Resetting the cached ADB flag so the queued task is delivered"
   if ! reset_usbdebug_cache; then

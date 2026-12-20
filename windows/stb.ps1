@@ -128,6 +128,8 @@ Jio STB Clean Home - Windows
   .\windows\stb.ps1 doctor    Read-only check with a "next step" hint.
   .\windows\stb.ps1 next      Machine-readable state + next action (for agents).
   .\windows\stb.ps1 unlock -QueueOnly   Queue the task, then stop and tell you to reboot.
+                              Add -Jhs to also extend USB.DebugValidityDate
+                              (only after the user approves it).
   .\windows\stb.ps1 unlock -WaitOnly    Wait for port 5555 and connect (after the reboot).
 
 Options:
@@ -142,6 +144,8 @@ Options:
   -ForceBackup                 Refresh the per-unit backup before cleaning.
   -NoInstall                   Do not install anything with winget.
   -Jhs                         Serve the forged eMudhra TLS chain (JHS boxes).
+                              With unlock -QueueOnly, also queue the JHS
+                              DebugValidityDate parameter (ask the user first).
   -Wait 360                    Seconds to wait for ADB after the cold boot.
 
 The whole procedure is in README.md -> "Windows".
@@ -1849,7 +1853,9 @@ function Invoke-Unlock {
         Write-Ok ((Invoke-Acs @('clear', '--url', $NbiUrl, '--device', $device) | Out-String).Trim())
 
         Write-Step 'Queuing the ADB task'
-        Write-Ok ((Invoke-Acs @('queue', '--url', $NbiUrl, '--device', $device) | Out-String).Trim())
+        $queueArgs = @('queue', '--url', $NbiUrl, '--device', $device)
+        if ($Jhs) { $queueArgs += '--jhs' }
+        Write-Ok ((Invoke-Acs $queueArgs | Out-String).Trim())
 
         Write-Step 'Resetting the cached ADB flag so the queued task is delivered'
         if (Reset-AcsUsbDebugCache) {

@@ -6,7 +6,7 @@ queue logic (delete stale tasks, queue only USBDebugging) lives in one place.
 
     python3 scripts/acs.py wait          --url http://127.0.0.1:7557 --timeout 120 [--since 2026-12-19T15:00:00Z]
     python3 scripts/acs.py clear         --url http://127.0.0.1:7557 --device <id>
-    python3 scripts/acs.py queue         --url http://127.0.0.1:7557 --device <id>
+    python3 scripts/acs.py queue         --url http://127.0.0.1:7557 --device <id> [--jhs]
     python3 scripts/acs.py ensure-preset --url http://127.0.0.1:7557
     python3 scripts/acs.py list          --url http://127.0.0.1:7557
 
@@ -158,14 +158,23 @@ def cmd_clear(args: argparse.Namespace) -> int:
 
 def cmd_queue(args: argparse.Namespace) -> int:
     dev = urllib.parse.quote(args.device, safe="")
+    values = [
+        ["Device.JioSTB.USB.USBDebugging", True, "xsd:boolean"],
+    ]
+    message = "queued Device.JioSTB.USB.USBDebugging=true"
+    if args.jhs:
+        # JHS boxes with an expired USB.DebugValidityDate ignore USBDebugging
+        # until the validity date is extended (opt-in after user approval).
+        values.append(
+            ["Device.JioSTB.USB.DebugValidityDate", "2037-01-01T00:00:00.000Z", "xsd:dateTime"]
+        )
+        message += " + Device.JioSTB.USB.DebugValidityDate=2037-01-01T00:00:00.000Z"
     body = {
         "name": "setParameterValues",
-        "parameterValues": [
-            ["Device.JioSTB.USB.USBDebugging", True, "xsd:boolean"],
-        ],
+        "parameterValues": values,
     }
     _request(f"{args.url}/devices/{dev}/tasks", method="POST", body=body)
-    print("queued Device.JioSTB.USB.USBDebugging=true")
+    print(message)
     return 0
 
 
@@ -195,8 +204,11 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_clear)
 
     q = sub.add_parser("queue", parents=[common],
-                       help="queue only USBDebugging=true")
+                       help="queue only USBDebugging=true (plus DebugValidityDate with --jhs)")
     q.add_argument("--device", required=True)
+    q.add_argument("--jhs", action="store_true",
+                   help="also set USB.DebugValidityDate=2037-01-01T00:00:00.000Z "
+                        "(JHS boxes whose validity date expired; ask the user first)")
     q.set_defaults(func=cmd_queue)
 
     ep = sub.add_parser("ensure-preset", parents=[common],

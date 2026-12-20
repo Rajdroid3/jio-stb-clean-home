@@ -162,6 +162,27 @@ class AcsTest(unittest.TestCase):
             any(line.startswith("POST /devices/dev-1/tasks") for line in STATE["log"])
         )
 
+    def test_queue_jhs_adds_only_validity_date(self) -> None:
+        result = self.acs("queue", "--device", "dev-1", "--jhs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.assertEqual(len(STATE["posted"]), 1)
+        body = STATE["posted"][0]
+        self.assertEqual(body["name"], "setParameterValues")
+        self.assertEqual(
+            body["parameterValues"],
+            [
+                ["Device.JioSTB.USB.USBDebugging", True, "xsd:boolean"],
+                [
+                    "Device.JioSTB.USB.DebugValidityDate",
+                    "2037-01-01T00:00:00.000Z",
+                    "xsd:dateTime",
+                ],
+            ],
+        )
+        raw = json.dumps(body)
+        self.assertNotIn("FOTA", raw)
+
     def test_wait_since_filters_old_devices(self) -> None:
         ok = self.acs("wait", "--timeout", "1", "--interval", "0.1", "--since", "2026-05-01T00:00:00Z")
         self.assertEqual(ok.returncode, 0, ok.stderr)
