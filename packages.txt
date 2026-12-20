@@ -27,6 +27,7 @@ core     com.jio.media.stb.ondemand.patchwall
 core     com.jio.tr069client                   jhs_keep
 core     com.jio.httpupdate
 core     com.jio.usbupdate
+core     com.jio.fota
 core     com.jio.store
 core     com.rjil.jio.stb.commandreceiver
 core     com.jio.adc.aka
@@ -63,7 +64,6 @@ core     com.jio.stb.catv
 core     com.media.jio.sso.stb
 core     com.inn.nvengineer
 core     com.jio.jiocall
-core     com.jio.controlcentre
 core     com.jio.product.exploremyremote
 core     com.omni.touchclient
 core     com.teamviewer.quicksupport.addon.jio
@@ -92,5 +92,6 @@ keep     com.jio.remote.btserver
 keep     com.rjl.mobileremote.receiver
 keep     com.jio.stb.tifextn
 keep     com.jio.dialserver
+keep     com.jio.controlcentre
 keep     com.netflix.ninja
 keep     com.netflix.partnertoken

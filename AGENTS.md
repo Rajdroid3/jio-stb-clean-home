@@ -493,6 +493,15 @@ connection.
 
 Then tell the user to move the cable back to the router.
 
+Optional router-side hardening (user's call, after `clean`/`verify`): sinkhole
+`acs.oss.jio.com`, `tr069.jio.com`, `jiodeviceheartbeat-v4.jio.com` and
+`jiodeviceheartbeat-v6.jio.com` in the router's DNS blocker (OpenWrt `dnsmasq`,
+AdGuard Home, Pi-hole), then cold-reboot the box to clear its DNS cache. Do not
+do this during unlock/clean - the local lab helper answers `acs.oss.jio.com`.
+Because `clean` enables AdGuard Private DNS (DNS-over-TLS), router DNS blocks are
+bypassed until the box's Private DNS is Automatic/Off or the router blocks port
+853. See README "Router-level DNS block (optional)".
+
 ---
 
 ## Model behaviour

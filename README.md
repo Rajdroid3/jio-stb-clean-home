@@ -93,6 +93,7 @@ On **Windows**, the same steps are `.\windows\stb.ps1 setup`, `start`, `unlock`,
   - [4. Turn on ADB](#step-4-turn-on-adb)
   - [5. Clean the box](#step-5-clean-the-box)
   - [6. Restore the laptop](#step-6-restore-the-laptop)
+  - [Router-level DNS block (optional)](#router-level-dns-block-optional)
 - [Troubleshooting](#troubleshooting)
 - [Undo everything](#undo-everything)
 - [FAQ](#faq)
@@ -623,6 +624,7 @@ com.jio.media.stb.ondemand.patchwall
 com.jio.tr069client
 com.jio.httpupdate
 com.jio.usbupdate
+com.jio.fota
 com.jio.store
 com.rjil.jio.stb.commandreceiver
 com.jio.adc.aka
@@ -659,7 +661,6 @@ com.jio.stb.catv
 com.media.jio.sso.stb
 com.inn.nvengineer
 com.jio.jiocall
-com.jio.controlcentre
 com.jio.product.exploremyremote
 com.omni.touchclient
 com.teamviewer.quicksupport.addon.jio
@@ -690,7 +691,7 @@ com.jio.mymusic.app
 com.rjil.jiostbsetting
 ```
 
-**`keep` — never removed (hardware/TV services and Netflix)**
+**`keep` — never removed (hardware/TV services, remote control centre and Netflix)**
 
 ```
 com.jio.stb.jioservice
@@ -700,6 +701,7 @@ com.jio.remote.btserver
 com.rjl.mobileremote.receiver
 com.jio.stb.tifextn
 com.jio.dialserver
+com.jio.controlcentre
 com.netflix.ninja
 com.netflix.partnertoken
 ```
@@ -749,6 +751,47 @@ profile was active before.
 
 **Checkpoint:** your laptop's wired networking is back to normal, and the box has
 internet again.
+
+---
+
+### Router-level DNS block (optional)
+
+The box is already protected by `clean` (OTA frozen, OTA/FOTA packages removed,
+AdGuard Private DNS). For extra hardening you can also stop it reaching Jio's
+management and telemetry servers at your router, **before** moving the cable
+back to the router. Sinkhole these domains to `0.0.0.0` / NXDOMAIN in your
+router's DNS blocker (OpenWrt `dnsmasq`, AdGuard Home, Pi-hole, ...):
+
+- `acs.oss.jio.com` - TR-069 ACS (remote management)
+- `tr069.jio.com` - TR-069
+- `jiodeviceheartbeat-v4.jio.com` - heartbeat
+- `jiodeviceheartbeat-v6.jio.com` - heartbeat
+
+OpenWrt `dnsmasq` example (`/etc/config/dhcp`, or LuCI -> Network -> DHCP and
+DNS -> Addresses):
+
+```
+address=/acs.oss.jio.com/0.0.0.0
+address=/tr069.jio.com/0.0.0.0
+address=/jiodeviceheartbeat-v4.jio.com/0.0.0.0
+address=/jiodeviceheartbeat-v6.jio.com/0.0.0.0
+```
+
+AdGuard Home / Pi-hole: add the four domains as exact block rules (or Local DNS
+records pointing to `0.0.0.0`). Then cold-reboot the box (unplug power, wait 5 s,
+plug it back in) so its in-memory DNS cache is cleared.
+
+**Private DNS caveat:** `clean` sets AdGuard Private DNS on the box
+(`private_dns_mode=hostname`, `dns.adguard-dns.com`). Android Private DNS uses
+DNS-over-TLS (port 853) straight to AdGuard, so it **bypasses router DNS** and
+the router sinkhole has no effect while it is on. To make the router block
+effective, either set the box's Private DNS to **Automatic**/**Off** (it then
+uses the router's DNS) or block outbound DoT (TCP/UDP 853) on the router.
+
+Do not add this block while the laptop is still unlocking/cleaning the box: the
+local lab helper answers `acs.oss.jio.com` itself. On JHS-series boxes keep the
+TR-069 client installed (ADB depends on it); the DNS block does not remove the
+app, it only stops it reaching Jio.
 
 ---
 
