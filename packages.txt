@@ -74,6 +74,7 @@ ott      com.discoveryplus.tv.jiotv
 ott      com.etvwin.androidtv
 ott      com.hoichoi.mitv
 ott      com.jio.media.jionewsstb
+ott      com.jio.mymusic.app
 
 disable  com.rjil.jiostbsetting                   stock_settings
 

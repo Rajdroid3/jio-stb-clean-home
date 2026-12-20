@@ -658,7 +658,7 @@ com.omni.touchclient
 com.teamviewer.quicksupport.addon.jio
 ```
 
-**`ott` — preinstalled OTT apps uninstalled for user 0 (13 packages; Netflix is kept)**
+**`ott` — preinstalled OTT apps uninstalled for user 0 (14 packages; Netflix is kept)**
 
 ```
 com.amazon.amazonvideo.livingroom
@@ -674,6 +674,7 @@ com.discoveryplus.tv.jiotv
 com.etvwin.androidtv
 com.hoichoi.mitv
 com.jio.media.jionewsstb
+com.jio.mymusic.app
 ```
 
 **`disable` — disabled for user 0, not uninstalled**
