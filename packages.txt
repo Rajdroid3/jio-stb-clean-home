@@ -56,6 +56,10 @@ core     com.jio.stb.catv
 core     com.media.jio.sso.stb
 core     com.inn.nvengineer
 core     com.jio.jiocall
+core     com.jio.controlcentre
+core     com.jio.product.exploremyremote
+core     com.omni.touchclient
+core     com.teamviewer.quicksupport.addon.jio
 
 ott      com.amazon.amazonvideo.livingroom
 ott      in.startv.hotstar
@@ -66,6 +70,10 @@ ott      com.jio.media.jiotvplus
 ott      com.jio.media.jiobeats
 ott      com.jio.media.livetv
 ott      com.jio.myjiotv
+ott      com.discoveryplus.tv.jiotv
+ott      com.etvwin.androidtv
+ott      com.hoichoi.mitv
+ott      com.jio.media.jionewsstb
 
 disable  com.rjil.jiostbsetting                   stock_settings
 
