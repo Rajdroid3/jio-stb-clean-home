@@ -67,6 +67,9 @@ core     com.jio.jiocall
 core     com.jio.product.exploremyremote
 core     com.omni.touchclient
 core     com.teamviewer.quicksupport.addon.jio
+core     com.jio.jslgw
+core     com.jio.jiosmartsecurityserver
+core     com.jio.stb.hotellauncher
 
 ott      com.amazon.amazonvideo.livingroom
 ott      in.startv.hotstar

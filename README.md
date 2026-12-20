@@ -612,7 +612,7 @@ reports `0 fail`.
 
 `packages.txt` is the single source; the groups are:
 
-**`core` — uninstalled for user 0 (49 packages; JHS-series boxes keep `com.jio.tr069client`)**
+**`core` — uninstalled for user 0 (52 packages; JHS-series boxes keep `com.jio.tr069client`)**
 
 ```
 com.iwedia.ui.rjio.launcher.reliance
@@ -664,6 +664,9 @@ com.jio.jiocall
 com.jio.product.exploremyremote
 com.omni.touchclient
 com.teamviewer.quicksupport.addon.jio
+com.jio.jslgw
+com.jio.jiosmartsecurityserver
+com.jio.stb.hotellauncher
 ```
 
 **`ott` — preinstalled OTT apps uninstalled for user 0 (14 packages; Netflix is kept)**

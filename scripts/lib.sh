@@ -751,7 +751,7 @@ apply_clean_home_apps() {
   done | paste -sd, -)"
 
   tmp_cfg="$(mktemp)"
-  "$py" - "$LAUNCHER_CONFIG" "$tmp_cfg" "$dock_csv" "$hidden_csv" <<'PY'
+  "$py" - "$LAUNCHER_DIR/config.json" "$tmp_cfg" "$dock_csv" "$hidden_csv" <<'PY'
 import json, sys
 src, dst, dock_raw, hidden_raw = sys.argv[1:5]
 try:
@@ -770,10 +770,22 @@ with open(dst, "w", encoding="utf-8") as f:
 PY
 
   info "Hiding extra homescreen apps (keeping pinned apps, nothing uninstalled)"
-  adb -s "$target" push "$tmp_cfg" /sdcard/jio-stb-config.json >/dev/null 2>&1 || true
+  if ! adb -s "$target" push "$tmp_cfg" /data/local/tmp/jio-stb-config.json >/dev/null; then
+    rm -f "$tmp_cfg"
+    warn "Could not push CleanYourTV config.json for homescreen filtering."
+    return 1
+  fi
   rm -f "$tmp_cfg"
-  box_shell "$target" 'content write --uri content://com.gathin.tvhome.theme/config.json < /sdcard/jio-stb-config.json' >/dev/null 2>&1 || true
-  box_shell "$target" 'rm -f /sdcard/jio-stb-config.json' >/dev/null 2>&1 || true
+  box_shell "$target" 'content write --uri content://com.gathin.tvhome.theme/config.json < /data/local/tmp/jio-stb-config.json' >/dev/null || true
+  local revision cfg_check
+  revision="$(date +%s)"
+  box_shell "$target" "echo $revision | content write --uri content://com.gathin.tvhome.theme/theme_revision" >/dev/null || true
+  box_shell "$target" 'rm -f /data/local/tmp/jio-stb-config.json' >/dev/null 2>&1 || true
+  cfg_check="$(box_shell "$target" 'content read --uri content://com.gathin.tvhome.theme/config.json' 2>/dev/null | tr -d ' \t\r\n' || true)"
+  if ! printf '%s' "$cfg_check" | grep -q '"hidden_apps"' || ! printf '%s' "$cfg_check" | grep -q '"dock_apps"'; then
+    warn "CleanYourTV ThemeProvider did not save hidden_apps/dock_apps."
+    return 1
+  fi
   box_shell "$target" 'am force-stop com.gathin.tvhome' >/dev/null 2>&1 || true
   # Android clears a package's accessibility services on force-stop, so
   # re-bind HomeKeyService + InputKeyService right after reloading config.json.
