@@ -35,6 +35,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 if [ "$preset_ok" -eq 1 ]; then
+  # Restart genieacs so genieacs-cwmp loads the new preset immediately
+  # instead of waiting for its cache TTL on Boot #1.
+  docker_run restart genieacs >/dev/null 2>&1 || true
+  sleep 3
   ok "1-boot USBDebugging preset ready (first cold boot unlocks ADB)"
 else
   warn "Could not install 1-boot preset; unlock will queue the task on boot #2 as fallback."

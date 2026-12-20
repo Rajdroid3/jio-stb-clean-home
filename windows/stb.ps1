@@ -1678,6 +1678,10 @@ function Invoke-Start {
         Start-Sleep -Seconds 1
     }
     if ($presetOk) {
+        # Restart genieacs so genieacs-cwmp loads the new preset immediately
+        # instead of waiting for its cache TTL on Boot #1.
+        Invoke-Docker @('restart', 'genieacs') | Out-Null
+        Start-Sleep -Seconds 3
         Write-Ok '1-boot USBDebugging preset ready (first cold boot unlocks ADB)'
     }
     else {

@@ -114,6 +114,7 @@ def cmd_ensure_preset(args: argparse.Namespace) -> int:
     # brand-new STB unlocks on ONE cold boot instead of two.
     provision_js = (
         "const now = Date.now();\n"
+        'declare("Device.JioSTB.", {path: now});\n'
         'declare("Device.JioSTB.USB.USBDebugging", {value: now}, {value: true});\n'
     )
     _request(
