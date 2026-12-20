@@ -611,10 +611,14 @@ reports `0 fail`.
 
 `packages.txt` is the single source; the groups are:
 
-**`core` — uninstalled for user 0 (43 packages)**
+**`core` — uninstalled for user 0 (49 packages; JHS-series boxes keep `com.jio.tr069client`)**
 
 ```
 com.iwedia.ui.rjio.launcher.reliance
+com.iwedia.httpupdate
+com.iwedia.updateservice
+com.iwedia.pvodupdateservice
+com.iwedia.updatercuotaservice
 com.jio.media.stb.ondemand.patchwall
 com.jio.tr069client
 com.jio.httpupdate
@@ -624,6 +628,7 @@ com.rjil.jio.stb.commandreceiver
 com.jio.adc.aka
 com.jio.adc.embedded
 com.jio.backgroundscheduler
+com.jio.jiobackgroundscheduler
 com.jio.stb.rcuupdate
 com.aksys.jiogamepad
 com.jio.stbwidget
@@ -631,6 +636,7 @@ com.jio.stb.bot
 com.jio.stbadservice
 com.jio.systemstats
 com.rjil.podlogservice
+com.rjil.jiostblogservice
 com.jio.stb.remotediagnose
 com.jio.bioscopecontentservice
 com.jio.appoptimizer

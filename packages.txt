@@ -32,6 +32,7 @@ core     com.rjil.jio.stb.commandreceiver
 core     com.jio.adc.aka
 core     com.jio.adc.embedded
 core     com.jio.backgroundscheduler
+core     com.jio.jiobackgroundscheduler
 core     com.jio.stb.rcuupdate
 core     com.aksys.jiogamepad
 core     com.jio.stbwidget
@@ -39,6 +40,7 @@ core     com.jio.stb.bot
 core     com.jio.stbadservice
 core     com.jio.systemstats
 core     com.rjil.podlogservice
+core     com.rjil.jiostblogservice
 core     com.jio.stb.remotediagnose
 core     com.jio.bioscopecontentservice
 core     com.jio.appoptimizer
