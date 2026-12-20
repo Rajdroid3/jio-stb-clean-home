@@ -13,7 +13,7 @@ if is_macos; then
   info "Restoring the macOS firewall and network service"
   mac_cleanup_network
   rm -f "$STATE_DIR/previous-conn"
-  rm -f "$STATE_DIR/unlock-queued"
+  rm -f "$STATE_DIR/unlock-queued" "$STATE_DIR/jhs-mode"
   echo
   echo "Done. You can unplug the cable and move it back to the router."
   exit 0
@@ -40,6 +40,6 @@ elif [ -n "$IFACE" ]; then
 fi
 
 rm -f "$STATE_DIR/previous-conn"
-rm -f "$STATE_DIR/unlock-queued"
+rm -f "$STATE_DIR/unlock-queued" "$STATE_DIR/jhs-mode"
 echo
 echo "Done. You can unplug the cable and move it back to the router."

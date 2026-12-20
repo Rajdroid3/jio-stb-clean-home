@@ -18,6 +18,10 @@
 # `restore` reinstalls/re-enables every package in core, ott and disable.
 
 core     com.iwedia.ui.rjio.launcher.reliance    stock_launcher
+core     com.iwedia.httpupdate
+core     com.iwedia.updateservice
+core     com.iwedia.pvodupdateservice
+core     com.iwedia.updatercuotaservice
 core     com.jio.media.stb.ondemand.patchwall
 core     com.jio.tr069client
 core     com.jio.httpupdate

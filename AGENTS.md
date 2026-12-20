@@ -369,6 +369,18 @@ Windows: `.\windows\stb.ps1 start`
 Starts GenieACS + MongoDB in Docker, then `eth_server.py` (DHCP, DNS, captive
 portal) which starts `pass_front.py` (TLS on 8443/9443).
 
+For a **JHS-series box** (JioOS 2.0, e.g. `JHSC200V5`) add `--jhs`:
+
+Linux / macOS: `sudo bash scripts/stb.sh start --jhs`
+Windows: `.\windows\stb.ps1 start -Jhs`
+
+JHS boxes validate the ACS certificate against the system trust store and
+reject the default `acs_chain.pem`. `--jhs` mints a leaf signed by the
+compromised eMudhra intermediate (`scripts/forge-emudhra-chain.py`, needs
+Python `cryptography` and internet once) into `.state/jhs-forged-chain.pem` and
+serves it to the helper via `TLS_CERT`. Everything after `start` is the same
+loop. Without `--jhs`/`-Jhs` the box never sends an Inform and ADB never opens.
+
 Checkpoint: `next` shows `NBI=up`.
 
 ### 3. First cold boot (`NEXT_ACTION=power_cycle`)
@@ -485,7 +497,8 @@ Then tell the user to move the cable back to the router.
 | `JMSC200A` | Tested, firmware `25.1.23`. Clean result is persistent; Developer Options + ADB (`development_settings_enabled=1`, `adb_enabled=1`) persist across reboots without the ACS. |
 | `JMSD200A` | Tested, firmware `25.1.9`. Same result; persistent Developer Options + ADB verified across reboots without the ACS. Also rejects `Device.JioSTB.FOTA.*` and `Device.JioSTB.USB.DebugValidityDate` with `9007`; queue only `USBDebugging`. |
 | `JMSK200A` | Listed as supported upstream, **not tested**. Expect the `JMSC200A` path. |
-| JHS / other families | Different certificate chain. **Stop** and tell the user it is unsupported. |
+| `JHSC200` (JHS / JioOS 2.0, e.g. `JHSC200V5`) | Needs `start --jhs` (Windows: `start -Jhs`) so the helper serves the forged eMudhra chain; see `NOTICE.md`. Then the same loop. Queue only `USBDebugging` first; only if port 5555 stays closed, ask the user before adding `DebugValidityDate` like upstream does. |
+| Other families | Different certificate chain. **Stop** and tell the user it is unsupported. |
 
 `next` prints `MODEL=` once ADB is connected. Before ADB exists, the model is on
 the box or in Settings → About. Report the model and firmware, never the serial

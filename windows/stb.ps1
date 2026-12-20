@@ -37,6 +37,7 @@ param(
     [switch]$PauseOnExit,
     [switch]$QueueOnly,
     [switch]$WaitOnly,
+    [switch]$Jhs,
     [int]$Wait = 360
 )
 
@@ -63,6 +64,9 @@ $AppsFile = Join-Path $RepoRoot 'apps.txt'
 $NetworkStateFile = Join-Path $StateDir 'windows-network.json'
 $HelperPidFile = Join-Path $StateDir 'windows-helper.pid'
 $AcsScript = Join-Path $RepoRoot 'scripts\acs.py'
+$ForgeChainScript = Join-Path $RepoRoot 'scripts\forge-emudhra-chain.py'
+$JhsChainFile = Join-Path $StateDir 'jhs-forged-chain.pem'
+$JhsModeFile = Join-Path $StateDir 'jhs-mode'
 
 $NbiUrl = 'http://127.0.0.1:7557'
 $StbIp = '192.168.10.2'
@@ -106,6 +110,8 @@ Jio STB Clean Home - Windows
                               the Docker images, opens the firewall on the
                               Ethernet port only, sets 192.168.10.1/24.
   .\windows\stb.ps1 start     Start GenieACS + the DHCP/DNS/TLS helper.
+                              Add -Jhs for JHS-series (JioOS 2.0) boxes so the
+                              helper serves the forged eMudhra TLS chain.
   .\windows\stb.ps1 unlock    Queue the ADB task and wait for the box. On
                               connect, make Developer Options + ADB persist.
   .\windows\stb.ps1 clean     Back up the box, install CleanYourTV v3.6.0,
@@ -135,6 +141,7 @@ Options:
   -NoReboot                    Do not reboot after clean (run verify later).
   -ForceBackup                 Refresh the per-unit backup before cleaning.
   -NoInstall                   Do not install anything with winget.
+  -Jhs                         Serve the forged eMudhra TLS chain (JHS boxes).
   -Wait 360                    Seconds to wait for ADB after the cold boot.
 
 The whole procedure is in README.md -> "Windows".
@@ -657,6 +664,8 @@ function Stop-Helpers {
 }
 
 function Start-Helpers {
+    param([string]$TlsCert = '')
+
     Ensure-Python
 
     $ethServer = Join-Path $GuideDir 'eth_server.py'
@@ -675,9 +684,17 @@ function Start-Helpers {
     # Force UTF-8 so the check-mark banner does not crash on a cp1252 pipe.
     $arguments += @('-X', 'utf8', '-u', ('"' + $ethServer + '"'))
 
-    $proc = Start-Process -FilePath $script:PyExe -ArgumentList $arguments `
-        -WorkingDirectory $GuideDir -RedirectStandardOutput $log -RedirectStandardError $errLog `
-        -WindowStyle Hidden -PassThru
+    # eth_server.py launches pass_front.py with an inherited environment, so
+    # TLS_CERT here selects the certificate chain (e.g. the forged JHS chain).
+    if ($TlsCert) { $env:TLS_CERT = $TlsCert }
+    try {
+        $proc = Start-Process -FilePath $script:PyExe -ArgumentList $arguments `
+            -WorkingDirectory $GuideDir -RedirectStandardOutput $log -RedirectStandardError $errLog `
+            -WindowStyle Hidden -PassThru
+    }
+    finally {
+        if ($TlsCert) { Remove-Item Env:TLS_CERT -ErrorAction SilentlyContinue }
+    }
 
     Set-Content -Path $HelperPidFile -Value $proc.Id
     Start-Sleep -Seconds 3
@@ -1688,10 +1705,43 @@ function Invoke-Start {
         Write-Note 'Could not install 1-boot preset; unlock will queue the task on boot #2 as fallback.'
     }
 
+    $tlsCert = ''
+    if ($Jhs) {
+        Write-Step 'Preparing the forged eMudhra TLS chain for JHS-series boxes'
+        Ensure-Python
+        if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Force -Path $StateDir | Out-Null }
+        $tlsCert = $JhsChainFile
+
+        $cryptoArgs = @()
+        if ($script:PyPre) { $cryptoArgs += $script:PyPre }
+        $cryptoArgs += @('-c', 'import cryptography')
+        & $script:PyExe @cryptoArgs 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Step 'Installing the cryptography package for the JHS chain'
+            $pipArgs = @()
+            if ($script:PyPre) { $pipArgs += $script:PyPre }
+            $pipArgs += @('-m', 'pip', 'install', '--user', '--quiet', 'cryptography')
+            & $script:PyExe @pipArgs 2>&1 | Out-Null
+        }
+
+        $forgeArgs = @()
+        if ($script:PyPre) { $forgeArgs += $script:PyPre }
+        $forgeArgs += @($ForgeChainScript, '--out', $tlsCert, '--reuse-valid')
+        $forgeOut = & $script:PyExe @forgeArgs 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Stop-WithError ("Could not mint the JHS TLS chain: " + (($forgeOut | Out-String).Trim()))
+        }
+        Set-Content -Path $JhsModeFile -Value '1'
+        Write-Ok 'JHS TLS chain ready (forged eMudhra chain on 8443/9443)'
+    }
+    else {
+        Remove-Item -Path $JhsModeFile -ErrorAction SilentlyContinue
+    }
+
     Write-Step 'Restarting the DHCP/DNS/TLS helper'
     Stop-Helpers
     Start-Sleep -Seconds 1
-    $log = Start-Helpers
+    $log = Start-Helpers -TlsCert $tlsCert
 
     Write-Host ''
     if (Test-Path $log) { Get-Content -Path $log -Tail 25 }
@@ -2407,6 +2457,7 @@ function Invoke-Cleanup {
     Write-Step 'Restoring normal wired networking'
     Restore-NetworkState
     Clear-UnlockQueued
+    Remove-Item -Path $JhsModeFile -ErrorAction SilentlyContinue
 
     Write-Host ''
     Write-Ok 'Done. You can unplug the cable and move it back to the router.'

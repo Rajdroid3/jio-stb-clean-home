@@ -8,6 +8,7 @@
 #   bash scripts/stb.sh next             machine-readable state + next action
 #   sudo bash scripts/stb.sh setup       prepare the laptop (root)
 #   sudo bash scripts/stb.sh start       start the local ACS (root)
+#   sudo bash scripts/stb.sh start --jhs start with the forged JHS TLS chain
 #   bash scripts/stb.sh unlock           queue ADB + wait for the box
 #   bash scripts/stb.sh unlock --queue   queue only (then the agent can prompt)
 #   bash scripts/stb.sh unlock --wait-only  wait for ADB after the cold boot

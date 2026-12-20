@@ -31,6 +31,18 @@ history):
 - The APK is redistributed unmodified from the upstream guide above, which ships
   it under its MIT licence.
 
+## sideload-jiostb (JHS-series certificate forging)
+
+- Source: <https://github.com/ilikechocopies/sideload-jiostb>
+- Maintainer: Vishal Beniwal (`ilikechocopies`); JHS research by Pavit Chhabra
+- Licence: Apache-2.0
+- `scripts/forge-emudhra-chain.py` is adapted from `jhs/forge_emudhra_chain.py`
+  (only the output path, a `--reuse-valid` flag and the usage text changed).
+
+JHS-series boxes (JioOS 2.0) validate the ACS TLS chain against the system trust
+store and reject the default `acs_chain.pem`. `start --jhs` mints a leaf signed
+by the compromised eMudhra intermediate and serves it via `TLS_CERT`.
+
 ## GenieACS
 
 - <https://genieacs.com/>

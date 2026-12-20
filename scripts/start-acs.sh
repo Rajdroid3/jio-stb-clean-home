@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 # Start the local fake ACS: GenieACS + DHCP/DNS helper + TLS front-end.
 #
-#   sudo bash scripts/start-acs.sh
+#   sudo bash scripts/start-acs.sh [--jhs]
+#
+# --jhs serves the forged eMudhra chain for JHS-series boxes (JioOS 2.0),
+# which reject the default acs_chain.pem.
 #
 # The box talks to this instead of Jio's server while it boots over the cable.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 require_root
+
+JHS=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jhs) JHS=1; shift ;;
+    -h|--help) usage_block "$0"; exit 0 ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
 
 IFACE="${IFACE:-}"
 if [ -z "$IFACE" ]; then
@@ -44,6 +56,25 @@ else
   warn "Could not install 1-boot preset; unlock will queue the task on boot #2 as fallback."
 fi
 
+TLS_CERT_PATH=""
+if [ "$JHS" -eq 1 ]; then
+  info "Preparing the forged eMudhra TLS chain for JHS-series boxes"
+  TLS_CERT_PATH="$STATE_DIR/jhs-forged-chain.pem"
+  mkdir -p "$STATE_DIR"
+  PY="$(py_bin)"
+  if ! "$PY" -c 'import cryptography' >/dev/null 2>&1; then
+    "$PY" -m pip install --user --quiet cryptography >/dev/null 2>&1 || true
+  fi
+  "$PY" -c 'import cryptography' >/dev/null 2>&1 \
+    || die "The JHS chain needs Python 'cryptography'. Run: $PY -m pip install --user cryptography"
+  "$PY" "$REPO_ROOT/scripts/forge-emudhra-chain.py" --out "$TLS_CERT_PATH" --reuse-valid \
+    || die "Could not mint the JHS TLS chain (needs internet once to fetch the intermediate)."
+  ok "JHS TLS chain ready"
+  date +%s > "$STATE_DIR/jhs-mode"
+else
+  rm -f "$STATE_DIR/jhs-mode"
+fi
+
 info "Restarting the DHCP/DNS/TLS helper"
 stop_helpers
 sleep 1
@@ -52,7 +83,11 @@ sleep 1
 cd "$GUIDE_DIR"
 umask 022
 PY="$(py_bin)"
-nohup "$PY" -X utf8 -u eth_server.py > eth_server.log 2>&1 &
+if [ -n "$TLS_CERT_PATH" ]; then
+  TLS_CERT="$TLS_CERT_PATH" nohup "$PY" -X utf8 -u eth_server.py > eth_server.log 2>&1 &
+else
+  nohup "$PY" -X utf8 -u eth_server.py > eth_server.log 2>&1 &
+fi
 echo $! > eth_server.pid
 sleep 3
 
