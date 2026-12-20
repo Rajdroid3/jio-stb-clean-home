@@ -751,7 +751,9 @@ apply_clean_home_apps() {
   done | paste -sd, -)"
 
   tmp_cfg="$(mktemp)"
-  "$py" - "$LAUNCHER_DIR/config.json" "$tmp_cfg" "$dock_csv" "$hidden_csv" <<'PY'
+  local tmp_cfg_py="$tmp_cfg"
+  command -v cygpath >/dev/null 2>&1 && tmp_cfg_py="$(cygpath -w "$tmp_cfg")"
+  "$py" - "$LAUNCHER_DIR/config.json" "$tmp_cfg_py" "$dock_csv" "$hidden_csv" <<'PY'
 import json, sys
 src, dst, dock_raw, hidden_raw = sys.argv[1:5]
 try:
@@ -770,7 +772,7 @@ with open(dst, "w", encoding="utf-8") as f:
 PY
 
   info "Hiding extra homescreen apps (keeping pinned apps, nothing uninstalled)"
-  if ! adb -s "$target" push "$tmp_cfg" /data/local/tmp/jio-stb-config.json >/dev/null; then
+  if ! MSYS_NO_PATHCONV=1 adb -s "$target" push "$tmp_cfg_py" /data/local/tmp/jio-stb-config.json >/dev/null; then
     rm -f "$tmp_cfg"
     warn "Could not push CleanYourTV config.json for homescreen filtering."
     return 1
