@@ -127,6 +127,9 @@ def cmd_ensure_preset(args: argparse.Namespace) -> int:
         "events": {
             "0 BOOTSTRAP": True,
             "1 BOOT": True,
+            "2 PERIODIC": True,
+            "4 VALUE CHANGE": True,
+            "6 CONNECTION REQUEST": True,
         },
         "precondition": "",
         "configurations": [

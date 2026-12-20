@@ -124,8 +124,8 @@ ok "Port 5555 is open"
 if [ "$WAS_CLOSED" -eq 1 ]; then
   # Give Android TV SystemUI/Home time to finish loading so the
   # 'Allow USB debugging?' dialog is not swallowed during boot.
-  info "Waiting 12s for TV home screen to settle before connecting"
-  sleep 12
+  info "Waiting 15s for TV home screen to settle before connecting"
+  sleep 15
 fi
 
 info "Connecting"

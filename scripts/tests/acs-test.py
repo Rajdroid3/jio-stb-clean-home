@@ -179,7 +179,16 @@ class AcsTest(unittest.TestCase):
         self.assertIn("Device.JioSTB.USB.USBDebugging", puts["/provisions/jio-usb-debug"])
         self.assertIn("/presets/jio-usb-debug", puts)
         preset = json.loads(puts["/presets/jio-usb-debug"])
-        self.assertEqual(preset["events"], {"0 BOOTSTRAP": True, "1 BOOT": True})
+        self.assertEqual(
+            preset["events"],
+            {
+                "0 BOOTSTRAP": True,
+                "1 BOOT": True,
+                "2 PERIODIC": True,
+                "4 VALUE CHANGE": True,
+                "6 CONNECTION REQUEST": True,
+            },
+        )
         self.assertEqual(preset["configurations"], [{"type": "provision", "name": "jio-usb-debug"}])
 
 
